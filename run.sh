@@ -96,7 +96,9 @@ connect() {
   local name=$1
   endpoint[$name]=$(vx machine get "${machine[$name]}" --json | jq -er '[.. | objects | select(.name? == "eth0") | .address? | strings | select(test("^[0-9.]+$"))][0]')
   echo "Obtained guest address for $name" >&3
-  for i in {1..60}; do
+  local attempts=30
+  if [[ $name != base ]]; then attempts=8; fi
+  for ((i=1; i<=attempts; i++)); do
     if remote "$name" true 2>ssh-error; then return; fi
     sleep 2
   done
@@ -121,6 +123,23 @@ if ! remote base 'sudo apt-get -o Acquire::Retries=2 update -qq && sudo apt-get 
 fi
 stage=criu-check
 remote base 'sudo criu check'
+stage=network
+remote base 'sudo sh -s' <<'NET'
+set -eu
+mkdir -p /etc/systemd/network
+cat >/etc/systemd/network/01-virtax-ethernet.network <<'CONF'
+[Match]
+Type=ether
+[Network]
+DHCP=ipv4
+[DHCPv4]
+ClientIdentifier=mac
+CONF
+systemctl enable --now systemd-networkd
+networkctl reload
+NET
+sleep 3
+connect base
 remote base 'sudo tee /opt/probe.py >/dev/null' <"$root/probe.py"
 remote base 'sudo mkdir /srv/work && sudo sh -c "echo common > /srv/work/base"'
 start() {
