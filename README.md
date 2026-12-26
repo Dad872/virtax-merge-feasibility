@@ -4,7 +4,7 @@ A live Debian EFI guest on Virtax 0.1.21 becomes the common ancestor of two dono
 
 ## Run
 
-Use the **Virtax merge feasibility** workflow on a standard GitHub-hosted Ubuntu 26.04 x86-64 runner. Select **Run workflow** in Actions. The runner must have working KVM, kernel 6.17 or later and at least 86 GiB free. The setup uses a fresh runner and changes its networking and storage. Run it only on disposable infrastructure.
+Use the **Virtax disposable target and recovery** workflow on a standard GitHub-hosted Ubuntu 26.04 x86-64 runner. Select **Run workflow** in Actions. The runner must have working KVM, kernel 6.17 or later and at least 86 GiB free. The setup uses a fresh runner and changes its networking and storage. Run it only on disposable infrastructure.
 
 The workflow creates temporary credentials and stores checkpoints only on the runner. Its artifact contains the public test log. The job must print the final PASS line and exit successfully.
 

@@ -1,9 +1,12 @@
-name: Virtax merge feasibility
+name: Virtax disposable target and recovery
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [.github/workflows/virtax.yml]
+    paths: [.github/workflows/virtax.yml, merge.sh, probe.py, run.sh]
+concurrency:
+  group: disposable-target
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
