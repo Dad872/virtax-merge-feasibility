@@ -10,7 +10,7 @@ The workflow creates temporary credentials and stores checkpoints only on the ru
 
 ## Failure test
 
-1. Save a target point and fork disposable export machines from the donors. Capture the new processes with CRIU on those copies.
+1. Save a target point and checkpoint the donor processes with CRIU in leave-running mode. The temporary checkpoint directory lives under /run and is removed after transfer.
 2. Restore the first donor in a disposable target. Withhold the second checkpoint's inventory on that target and require the second restore to fail.
 3. Check all originals for the same PID, matching memory challenge response, increasing counter, identical project file hashes and modes, and absence of foreign sockets.
 4. Remove the failed target and retry from a fresh fork with the unmodified archives. Verify both restored programs, the target's original program and the three expected files. Repeat the original-machine checks.

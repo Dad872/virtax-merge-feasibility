@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Source from run.sh after the original guest and the isolated relay are ready.
-# Only throwaway forks receive checkpoint files and restored processes.
+# Restore processes only in throwaway targets. Donors use temporary /run storage.
 capture() {
   local machine_name=$1 snapshot_name=$2 id
   echo "Capture $snapshot_name, worker disk free $(df -BG --output=avail / | tail -1 | tr -d ' ')" >&3
@@ -23,13 +23,23 @@ fork_from() {
   done
   echo "Starting $name" >&3
   machine[$name]=$(timeout 65s vx machine create "${disks[boot]}" --point "$point" --name "$name" \
-    --block "seed=${disks[seed]}" --net "eth0=$net" --wait --json | jq -er .id)
+    --block "seed=${disks[seed]}" --net "eth0=$net" --json | jq -er .id)
+  if ! timeout 45s vx machine wait "${machine[$name]}" running; then
+    vx machine get "${machine[$name]}" --json >"$tmp/state" || true
+    python3 - "$tmp/state" <<'PY' >&3
+import sys
+from pathlib import Path
+data=Path(sys.argv[1]).read_text().lower()
+print("Worker diagnostic categories:", [x for x in ("starting","stopped","running","waiting","memory","disk","network","vmm","failed","error","pool","room","device","state","layer","point","worker","architecture","incompatible","ready","address","storage","lost","missing","refused") if x in data])
+PY
+    return 1
+  fi
   connect "$name"
 }
 
 discard_fork() {
   local name=$1
-  [[ $name == export-left || $name == export-right || $name == failed-target ]]
+  [[ $name == failed-target ]]
   vx machine stop "${machine[$name]}" --wait
   vx machine remove "${machine[$name]}" --disks all
   unset "machine[$name]" "endpoint[$name]"
@@ -80,17 +90,22 @@ check_originals() {
 }
 
 export_donor() {
-  local name=$1 source="export-$1" snapshot
-  snapshot=$(capture "$name" "source-$name")
-  fork_from "$source" "$snapshot"
-  check_process "$source" "$name"
-  check_files "$source" "$name"
-  remote "$source" "sudo mkdir /run/checkpoint && sudo criu dump -t ${pid[$name]} -D /run/checkpoint -o dump.log --leave-running"
-  remote "$source" "sudo tar -C / -cf - run/checkpoint srv/work/$name" >"$tmp/$name.tar"
+  local name=$1
+  # The workspace is read-only here. Only transient CRIU data goes into /run.
+  remote "$name" "sudo python3 - ${pid[$name]} $name" >"$tmp/$name.tar" <<'PY'
+import subprocess, sys, tarfile, tempfile
+pid, name = sys.argv[1:]
+with tempfile.TemporaryDirectory(dir="/run") as checkpoint:
+    subprocess.run(["criu", "dump", "-t", pid, "-D", checkpoint, "-o", "dump.log",
+                    "--leave-running"], check=True, stdout=sys.stderr)
+    with tarfile.open(mode="w|", fileobj=sys.stdout.buffer) as bundle:
+        bundle.add(checkpoint, arcname="run/checkpoint")
+        bundle.add("/srv/work/" + name, arcname="srv/work/" + name)
+PY
   test -s "$tmp/$name.tar"
-  discard_fork "$source"
+  check_process "$name" "$name"
+  check_files "$name" "$name"
 }
-
 stage_donor() {
   local target=$1 name=$2
   [[ $target == failed-target || $target == retry-target ]]
