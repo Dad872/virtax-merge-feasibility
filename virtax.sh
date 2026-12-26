@@ -53,11 +53,11 @@ challenge=$(openssl rand -hex 32)
 observe() {
   local host=$1 name=$2
   if [[ ${APP_MODE:-} == databases && $name != original ]]; then
-    remote "$host" "sudo python3 /opt/apps.py ask $name $challenge" 2>"$tmp/app-check"
+    remote "$host" "sudo env DB_TRIAL=${DB_TRIAL:-0} python3 /opt/apps.py ask $name $challenge" 2>"$tmp/app-check"
     if [[ $name == right ]]; then
-      grep -E '^PostgreSQL backend=[0-9]+ txid=[0-9]+ session_rows=7 independent_rows=0$' "$tmp/app-check" >&3
+      grep -E '^PostgreSQL backend=[0-9]+ txid=[0-9]+ session_rows=[0-9]+ independent_rows=0$' "$tmp/app-check" >&3
     else
-      echo "Redis: persistence disabled, key and list present" >&3
+      grep -E '^Redis: [0-9]+ keys, late_write=[01], persistence disabled$' "$tmp/app-check" >&3
     fi
   else
     remote "$host" "sudo python3 /opt/probe.py $name ask $challenge"
@@ -76,7 +76,11 @@ record_process() {
 check_process() {
   local host=$1 name=$2 p h count previous
   read -r p h count < <(observe "$host" "$name")
-  [[ $p == "${pid[$name]}" && $h == "${proof[$name]}" && $count =~ ^[0-9]+$ ]]
+  [[ $p == "${pid[$name]}" && $h =~ ^[a-f0-9]{64}$ && $count =~ ^[0-9]+$ ]]
+  if [[ $h != "${proof[$name]}" ]]; then
+    echo "Rejected changed state on $host/$name" >&3
+    return 75
+  fi
   previous=${last[$host/$name]:-${checkpoint_counter[$name]}}
   (( count > previous ))
   echo "$host/$name: PID and memory proof match, counter $previous -> $count" >&3
@@ -89,15 +93,24 @@ export_donor() {
   check_process "$name" "$name"
   checkpoint_counter[$name]=${last[$name/$name]}
   # The workspace is read-only here. Only transient CRIU data goes into /run.
-  remote "$name" "sudo python3 - ${pid[$name]} $name ${APP_MODE:-probes}" >"$tmp/$name.tar" <<'PY'
+  local injection=none
+  if [[ ${APP_MODE:-} == databases && $name == left && ${DB_FAULT:-} == donor-write ]]; then injection=donor-write; fi
+  remote "$name" "sudo python3 - ${pid[$name]} $name ${APP_MODE:-probes} $injection" >"$tmp/$name.tar" <<'PY'
 import subprocess, sys, tarfile, tempfile
-pid, name, profile = sys.argv[1:]
+pid, name, profile, injection = sys.argv[1:]
 with tempfile.TemporaryDirectory(dir="/run") as checkpoint:
     result = subprocess.run(["criu", "dump", "-t", pid, "-D", checkpoint, "-o", "dump.log",
                              "--leave-running"], stdout=sys.stderr)
     if result.returncode:
         print(open(checkpoint + "/dump.log").read()[-4000:], file=sys.stderr)
         sys.exit(result.returncode)
+    if injection == "donor-write":
+        redis = ["redis-cli", "--raw", "-s", "/run/redis-join/redis.sock"]
+        if subprocess.check_output(redis + ["SET", "during-export", "landed", "NX"]).strip() != b"OK":
+            raise RuntimeError("write was not applied")
+        if subprocess.check_output(redis + ["GET", "during-export"]).strip() != b"landed":
+            raise RuntimeError("write verification failed")
+        print("Redis write confirmed after dump and before archive transfer", file=sys.stderr)
     with tarfile.open(mode="w|", fileobj=sys.stdout.buffer) as bundle:
         bundle.add(checkpoint, arcname="run/checkpoint")
         if profile == "databases" and name == "right":

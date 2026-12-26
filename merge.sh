@@ -133,6 +133,34 @@ if [[ ${CLI_ONLY:-0} == 1 ]]; then
   grep -Fxq 'change "config.ini"' "$tmp/cli-plan"
   grep -Fxq 'delete "obsolete.txt"' "$tmp/cli-plan"
   check_originals after-plan
+  if [[ ${APP_MODE:-} == databases && ${DB_TRIAL:-0} -ge 2 ]]; then
+    stage=database-fault
+    fault=restore
+    expected=76
+    if [[ $DB_TRIAL == 3 ]]; then fault=donor-write; expected=75; fi
+    rc=0
+    DB_FAULT="$fault" bash "$root/join.sh" merge "${args[@]}" /srv/work/clean >"$tmp/rejected" 2>"$tmp/fault-log" || rc=$?
+    [[ $rc == "$expected" ]]
+    ! grep -q '^Verified candidate ' "$tmp/rejected"
+    ! grep -q 'Cleanup required' "$tmp/fault-log"
+    if [[ $fault == restore ]]; then
+      grep -Fxq 'Restored left on join-candidate' "$tmp/fault-log"
+      grep -Fxq 'PostgreSQL restore rejected missing inventory after Redis restored' "$tmp/fault-log"
+      echo 'PASS: PostgreSQL restore failed after Redis restored, candidate discarded' >&3
+    else
+      grep -Fxq 'Redis write confirmed after dump and before archive transfer' "$tmp/fault-log"
+      grep -Fxq 'Rejected changed state on left/left' "$tmp/fault-log"
+      ! grep -q '^Starting join-candidate' "$tmp/fault-log"
+      remote left 'sudo redis-cli --raw -s /run/redis-join/redis.sock GET during-export' | grep -Fxq landed
+      old_proof=${proof[left]}
+      old_pid=${pid[left]}
+      record_process left
+      [[ ${pid[left]} == "$old_pid" && ${proof[left]} != "$old_proof" ]]
+      echo 'PASS: donor write landed during export, stale merge rejected before candidate creation' >&3
+    fi
+    check_originals after-rejection
+    echo 'Retrying with fresh checkpoints' >&3
+  fi
   stage=command-merge
   for name in original left right; do
     checkpoint_counter[$name]=${last[${owner[$name]}/$name]}
@@ -149,7 +177,11 @@ if [[ ${CLI_ONLY:-0} == 1 ]]; then
   check_originals after-command
   if [[ ${APP_MODE:-} == databases ]]; then
     stage=commit-on-candidate
-    remote command-target 'sudo python3 /opt/apps.py commit' >&3
+    if [[ ${DB_TRIAL:-0} == 3 ]]; then
+      remote command-target 'sudo redis-cli --raw -s /run/redis-join/redis.sock GET during-export' | grep -Fxq landed
+      echo 'PASS: retry included the new Redis key' >&3
+    fi
+    remote command-target "sudo env DB_TRIAL=${DB_TRIAL:-0} python3 /opt/apps.py commit" >&3
     check_originals after-commit
     echo 'PASS: Redis state and PostgreSQL open transaction survived the merge' >&3
   fi

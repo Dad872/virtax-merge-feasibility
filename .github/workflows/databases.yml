@@ -1,9 +1,9 @@
-name: Redis and PostgreSQL on Virtax
+name: Three database trials on Virtax
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [.github/workflows/databases.yml, apps.py, diagnose.py, virtax.sh]
+    paths: [.github/workflows/databases.yml]
 permissions:
   contents: read
 concurrency:
@@ -11,12 +11,19 @@ concurrency:
   cancel-in-progress: false
 jobs:
   databases:
+    name: Database trial ${{ matrix.trial }}
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        trial: [1, 2, 3]
     runs-on: ubuntu-26.04
     timeout-minutes: 16
     env:
       APP_MODE: databases
+      DB_TRIAL: ${{ matrix.trial }}
       CLI_ONLY: 1
-      TRIAL: 1
+      TRIAL: ${{ matrix.trial }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,9 +36,15 @@ jobs:
           bash run.sh 2>&1 | tee evidence/run.log
           grep -Fxq 'PASS: Redis state and PostgreSQL open transaction survived the merge' evidence/run.log
           grep -Fxq 'PASS: command rejected the conflict, planned and verified a live merge' evidence/run.log
+          if [[ $DB_TRIAL == 2 ]]; then
+            grep -Fxq 'PASS: PostgreSQL restore failed after Redis restored, candidate discarded' evidence/run.log
+          elif [[ $DB_TRIAL == 3 ]]; then
+            grep -Fxq 'PASS: donor write landed during export, stale merge rejected before candidate creation' evidence/run.log
+            grep -Fxq 'PASS: retry included the new Redis key' evidence/run.log
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: database-evidence
+          name: database-evidence-${{ matrix.trial }}
           path: evidence/run.log
           retention-days: 7

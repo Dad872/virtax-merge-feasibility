@@ -8,6 +8,8 @@ trap 'rc=$?; echo "Failed at $stage, line $LINENO" >&3; exit "$rc"' ERR
 export VIRTAX_VERSION=0.1.21
 export TRIAL
 [[ $TRIAL =~ ^([1-9]|10)$ ]]
+export DB_TRIAL=${DB_TRIAL:-0}
+[[ $DB_TRIAL =~ ^[0-3]$ ]]
 root=$PWD
 tmp=$(mktemp -d)
 cd "$tmp"
@@ -155,7 +157,7 @@ start() {
   if [[ $2 == original ]]; then offset=30000; fi
   local launch="python3 /opt/probe.py $2 launch"
   if [[ ${APP_MODE:-} == databases && $2 != original ]]; then
-    launch="python3 /opt/apps.py launch $2"
+    launch="env DB_TRIAL=$DB_TRIAL python3 /opt/apps.py launch $2"
   fi
   openssl rand 32 | remote "$1" "sudo sh -c 'echo $offset > /proc/sys/kernel/ns_last_pid && $launch'"
   sleep 1

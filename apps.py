@@ -14,6 +14,10 @@ PGSOCK = "/run/pg-join"
 CONTROL = "/run/pg-join/control.sock"
 REDIS = "/run/redis-join/redis.sock"
 NULL = subprocess.DEVNULL
+TRIAL = int(os.environ.get("DB_TRIAL", "0"))
+ROWS = {0: 7, 1: 5, 2: 11, 3: 13}[TRIAL]
+KEY = f"live:{TRIAL}"
+LATE_KEY = "during-export"
 
 
 def digest(*fields):
@@ -57,15 +61,15 @@ def launch_redis(seed):
         time.sleep(.1)
     else:
         raise RuntimeError("Redis socket unavailable")
-    if redis("SET", "live", seed) != "OK" or redis("RPUSH", "queue", "one", "two", "three") != "3":
+    if redis("SET", KEY, seed) != "OK" or redis("RPUSH", "queue", "one", "two", "three") != "3":
         raise RuntimeError("Redis load failed")
-    if redis("SET", "counter", "40") != "OK":
+    if redis("SET", "counter", str(40 + TRIAL)) != "OK":
         raise RuntimeError("Redis counter unavailable")
 
 
 def redis_state(challenge):
     info = {}
-    for line in redis("INFO", "server").splitlines():
+    for line in redis("INFO").splitlines():
         if ":" in line:
             key, value = line.split(":", 1)
             info[key] = value
@@ -75,12 +79,23 @@ def redis_state(challenge):
         raise RuntimeError("Redis snapshots enabled")
     if any(Path("/srv/redis-join").iterdir()):
         raise RuntimeError("unexpected Redis persistence files")
-    value = redis("GET", "live")
+    value = redis("GET", KEY)
     items = redis("LRANGE", "queue", "0", "-1").splitlines()
     if len(value) != 64 or items != ["one", "two", "three"]:
         raise RuntimeError("Redis data mismatch")
-    counter = int(redis("INCR", "counter"))
-    print(info["process_id"], digest(challenge, info["run_id"], value, items), counter)
+    counter = int(redis("GET", "counter"))
+    if counter != 40 + TRIAL:
+        raise RuntimeError("Redis counter changed")
+    keys = sorted(redis("KEYS", "*").splitlines())
+    if set(keys) - {KEY, "queue", "counter", LATE_KEY}:
+        raise RuntimeError("unmanaged Redis key")
+    late = redis("GET", LATE_KEY)
+    if late and late != "landed":
+        raise RuntimeError("unexpected late value")
+    # Observe the server command count without changing any data keys.
+    print(info["process_id"], digest(challenge, info["run_id"], keys, value, items, counter, late),
+          int(info["total_commands_processed"]))
+    print(f"Redis: {len(keys)} keys, late_write={int(bool(late))}, persistence disabled", file=sys.stderr)
 
 
 def serve_postgres():
@@ -112,7 +127,7 @@ def serve_postgres():
     connection.autocommit = True
     cursor.execute("CHECKPOINT")
     connection.autocommit = False
-    cursor.execute("INSERT INTO work SELECT i, %s || i FROM generate_series(1, 7) i", (seed,))
+    cursor.execute("INSERT INTO work SELECT i, %s || i FROM generate_series(1, %s) i", (seed, ROWS))
     counter = 0
     with socket.socket(socket.AF_UNIX) as control:
         control.bind(CONTROL)
@@ -128,7 +143,7 @@ def serve_postgres():
                 cursor.execute("SELECT pg_backend_pid(), txid_current(), count(*), "
                                "string_agg(value, ',' ORDER BY n) FROM work")
                 backend, txid, count, values = cursor.fetchone()
-                if count != 7:
+                if count != ROWS:
                     raise RuntimeError("transaction rows lost")
                 counter += 1
                 reply = [backend, txid, count, digest(request, values), counter]
@@ -164,11 +179,11 @@ def launch_postgres(seed):
 
 def postgres_state(challenge):
     backend, txid, rows, proof, counter = json.loads(talk(challenge))
-    if rows != 7 or visible_rows() != 0:
+    if rows != ROWS or visible_rows() != 0:
         raise RuntimeError("transaction isolation mismatch")
     root = int(Path("/run/pg-join.pid").read_text())
     print(root, digest(backend, txid, proof), counter)
-    print(f"PostgreSQL backend={backend} txid={txid} session_rows=7 independent_rows=0", file=sys.stderr)
+    print(f"PostgreSQL backend={backend} txid={txid} session_rows={ROWS} independent_rows=0", file=sys.stderr)
 
 
 def main():
@@ -183,9 +198,9 @@ def main():
     elif command == "ask":
         {"left": redis_state, "right": postgres_state}[sys.argv[2]](sys.argv[3])
     elif command == "commit":
-        if talk("commit") != "committed" or visible_rows() != 7:
+        if talk("commit") != "committed" or visible_rows() != ROWS:
             raise RuntimeError("commit not visible")
-        print("Committed seven rows on the candidate")
+        print(f"Committed {ROWS} rows on the candidate")
     else:
         raise ValueError("unsupported application command")
 

@@ -75,6 +75,17 @@ fork_from join-candidate "$point"
 remote join-candidate "sudo python3 /opt/filemerge.py apply $project" <"$tmp/plan"
 for name in left right; do
   stage_donor join-candidate "$name"
+  if [[ ${APP_MODE:-} == databases && ${DB_FAULT:-} == restore && $name == right ]]; then
+    check_process join-candidate left
+    remote join-candidate 'sudo mv /srv/pg-transfer/run/checkpoint/inventory.img /srv/pg-transfer/withheld'
+    rc=0
+    restore_donor join-candidate right || rc=$?
+    [[ $rc == 1 ]]
+    remote join-candidate 'sudo test -s /srv/pg-transfer/run/checkpoint/restore.log && test ! -S /run/pg-join/control.sock'
+    check_process join-candidate left
+    echo 'PostgreSQL restore rejected missing inventory after Redis restored' >&3
+    exit 76
+  fi
   restore_donor join-candidate "$name"
 done
 for name in original left right; do
