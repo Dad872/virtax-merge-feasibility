@@ -95,24 +95,7 @@ vx disk grow "$boot" 8G
 declare -A machine endpoint
 stage=boot
 machine[base]=$(vx machine create "$boot" --kind efi --name base --cpus 1 --memory 1G --block "seed=$seed" --net "eth0=$net" --wait --json | jq -er .id)
-connect() {
-  local name=$1
-  endpoint[$name]=$(vx machine get "${machine[$name]}" --json | jq -er '[.. | objects | select(.name? == "eth0") | .address? | strings | select(test("^[0-9.]+$"))][0]')
-  echo "Obtained guest address for $name" >&3
-  local attempts=30
-  if [[ $name != base ]]; then attempts=6; fi
-  for ((i=1; i<=attempts; i++)); do
-    if remote "$name" true 2>ssh-error; then return; fi
-    sleep 2
-  done
-  grep -Eio "refused|timed out|permission denied|unreachable|closed|reset|not found|failed|unsupported|invalid|unknown|denied|no route|not connected|no such|not available|not running|unable|not ready|broken pipe|bad|not a|proxy|connection|host key|timeout|not permitted|not allowed|not supported|can.t|could not|command|exit status|authentication|no matching" ssh-error | sort -u >&3 || true
-  return 1
-}
-remote() {
-  local name=$1
-  shift
-  ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new -o "ProxyCommand=vx machine exec $builder --input -- nc %h %p" "debian@${endpoint[$name]}" "$@"
-}
+source "$root/virtax.sh"
 stage=base-ssh
 connect base
 echo "Base guest SSH ready" >&3

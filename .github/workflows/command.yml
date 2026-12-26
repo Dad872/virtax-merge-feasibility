@@ -1,0 +1,32 @@
+name: Virtax merge command
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/command.yml]
+permissions:
+  contents: read
+jobs:
+  command:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    env:
+      CLI_ONLY: 1
+      TRIAL: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the command on fresh Virtax machines
+        shell: bash
+        run: |
+          mkdir -p evidence
+          env -u TRIAL python3 -m unittest -q test_filemerge
+          bash run.sh 2>&1 | tee evidence/run.log
+          grep -Fxq 'PASS: command rejected the conflict, planned and verified a live merge' evidence/run.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: command-log
+          path: evidence/run.log
+          retention-days: 7

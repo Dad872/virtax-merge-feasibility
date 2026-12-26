@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Source from run.sh after the original guest and the isolated relay are ready.
+# Restore processes only in throwaway targets. Donors use temporary /run storage.
+capture() {
+  local machine_name=$1 snapshot_name=$2 id
+  echo "Capture $snapshot_name" >&3
+  id=$(timeout 45s vx machine capture "${machine[$machine_name]}" --name "$snapshot_name" --json | jq -er .id)
+  echo "Waiting for $snapshot_name" >&3
+  timeout 65s vx point wait "$id" >/dev/null
+  echo "Point ready: $snapshot_name" >&3
+  printf '%s\n' "$id"
+}
+
+fork_from() {
+  local name=$1 point=$2 info disk source copy
+  local -A disks=()
+  info=$(vx point get "$point" --json)
+  for disk in boot seed; do
+    source=$(jq -er --arg d "$disk" '.disks[] | select(.name==$d) | .disk' <<<"$info")
+    copy=$(vx disk copy "$source" --name "$prefix$name-$disk" --json | jq -er .id)
+    timeout 65s vx disk wait "$copy"
+    disks[$disk]=$copy
+  done
+  echo "Starting $name" >&3
+  machine[$name]=$(timeout 65s vx machine create "${disks[boot]}" --point "$point" --name "$prefix$name" \
+    --block "seed=${disks[seed]}" --net "eth0=$net" --json | jq -er .id)
+  if ! timeout 45s vx machine wait "${machine[$name]}" running; then
+    vx machine get "${machine[$name]}" --json >"$tmp/state" || true
+    python3 - "$tmp/state" <<'PY' >&3
+import sys
+from pathlib import Path
+data=Path(sys.argv[1]).read_text().lower()
+print("Worker diagnostic categories:", [x for x in ("starting","stopped","running","waiting","memory","disk","network","vmm","failed","error","pool","room","device","state","layer","point","worker","architecture","incompatible","ready","address","storage","lost","missing","refused") if x in data])
+PY
+    return 1
+  fi
+  connect "$name"
+}
+
+discard_fork() {
+  local name=$1
+  [[ $name == failed-target || $name == join-ancestor || $name == join-candidate ]]
+  vx machine stop "${machine[$name]}" --wait
+  vx machine remove "${machine[$name]}" --disks all
+  unset "machine[$name]" "endpoint[$name]"
+}
+
+prefix=${prefix:-}
+declare -A pid proof initial last checkpoint_counter
+declare -A owner=([original]=base [left]=left [right]=right)
+challenge=$(openssl rand -hex 32)
+
+record_process() {
+  local name=$1
+  read -r "pid[$name]" "proof[$name]" "initial[$name]" < <(
+    remote "${owner[$name]}" "sudo python3 /opt/probe.py $name ask $challenge"
+  )
+  [[ ${proof[$name]} =~ ^[a-f0-9]{64}$ && ${initial[$name]} =~ ^[0-9]+$ ]]
+  last[${owner[$name]}/$name]=${initial[$name]}
+}
+
+check_process() {
+  local host=$1 name=$2 p h count previous
+  read -r p h count < <(remote "$host" "sudo python3 /opt/probe.py $name ask $challenge")
+  [[ $p == "${pid[$name]}" && $h == "${proof[$name]}" && $count =~ ^[0-9]+$ ]]
+  previous=${last[$host/$name]:-${checkpoint_counter[$name]}}
+  (( count > previous ))
+  echo "$host/$name: PID and memory proof match, counter $previous -> $count" >&3
+  last[$host/$name]=$count
+}
+
+export_donor() {
+  local name=$1
+  check_process "$name" "$name"
+  checkpoint_counter[$name]=${last[$name/$name]}
+  # The workspace is read-only here. Only transient CRIU data goes into /run.
+  remote "$name" "sudo python3 - ${pid[$name]} $name" >"$tmp/$name.tar" <<'PY'
+import subprocess, sys, tarfile, tempfile
+pid, name = sys.argv[1:]
+with tempfile.TemporaryDirectory(dir="/run") as checkpoint:
+    subprocess.run(["criu", "dump", "-t", pid, "-D", checkpoint, "-o", "dump.log",
+                    "--leave-running"], check=True, stdout=sys.stderr)
+    with tarfile.open(mode="w|", fileobj=sys.stdout.buffer) as bundle:
+        bundle.add(checkpoint, arcname="run/checkpoint")
+PY
+  test -s "$tmp/$name.tar"
+  check_process "$name" "$name"
+  check_donor_files "$name"
+}
+stage_donor() {
+  local target=$1 name=$2
+  [[ $target == failed-target || $target == retry-target || $target == join-candidate ]]
+  [[ $name == left || $name == right ]]
+  remote "$target" "sudo mkdir /run/$name && sudo tar -C /run/$name -xf -" <"$tmp/$name.tar"
+}
+
+restore_donor() {
+  local target=$1 name=$2
+  [[ $target == failed-target || $target == retry-target || $target == join-candidate ]]
+  remote "$target" "sudo criu restore -D /run/$name/run/checkpoint -o restore.log --restore-detached"
+}
+
+connect() {
+  local name=$1
+  endpoint[$name]=$(vx machine get "${machine[$name]}" --json | jq -er '[.. | objects | select(.name? == "eth0") | .address? | strings | select(test("^[0-9.]+$"))][0]')
+  echo "Obtained guest address for $name" >&3
+  local attempts=30 i
+  if [[ $name != base ]]; then attempts=6; fi
+  for ((i=1; i<=attempts; i++)); do
+    if remote "$name" true 2>"$tmp/ssh-error"; then return; fi
+    sleep 2
+  done
+  grep -Eio "refused|timed out|permission denied|unreachable|closed|reset|not found|failed|unsupported|invalid|unknown|denied|no route|not connected|no such|not available|not running|unable|not ready|broken pipe|bad|not a|proxy|connection|host key|timeout|not permitted|not allowed|not supported|can.t|could not|command|exit status|authentication|no matching" "$tmp/ssh-error" | sort -u >&3 || true
+  return 1
+}
+remote() {
+  local name=$1
+  shift
+  ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new -o "ProxyCommand=vx machine exec $builder --input -- nc %h %p" "debian@${endpoint[$name]}" "$@"
+}
