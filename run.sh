@@ -67,7 +67,7 @@ seed=$(vx disk create 64M --name seed --json | jq -er .id)
 helper=$(vx disk from-image docker.io/library/busybox:1.37 --name helper --json | jq -er .id)
 vx disk wait "$seed"
 vx disk wait "$helper"
-builder=$(vx machine create "$helper" --name prepare --memory 512M --net "eth0=$net" --block "seed=$seed" --wait --json -- sleep 900 | jq -er .id)
+builder=$(vx machine create "$helper" --name prepare --memory 512M --block "seed=$seed" --wait --json -- sleep 900 | jq -er .id)
 stage=seed-write
 vx machine exec "$builder" --input -- sh -ec '
     test -b /dev/vdb
@@ -75,6 +75,11 @@ vx machine exec "$builder" --input -- sh -ec '
     dd of=/dev/vdb bs=2048
     sync
 ' <seed/seed.iso
+stage=release-seed
+vx machine stop "$builder" --wait
+vx machine remove "$builder"
+stage=relay
+builder=$(vx machine create "$helper" --name relay --memory 512M --net "eth0=$net" --wait --json -- sleep 900 | jq -er .id)
 
 
 stage=boot-image
