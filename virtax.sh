@@ -113,18 +113,24 @@ stage_donor() {
   local target=$1 name=$2
   [[ $target == failed-target || $target == retry-target || $target == join-candidate ]]
   [[ $name == left || $name == right ]]
-  remote "$target" "sudo mkdir /run/$name && sudo tar -C /run/$name -xf -" <"$tmp/$name.tar"
   if [[ ${APP_MODE:-} == databases && $name == right ]]; then
-    remote "$target" 'sudo mv /srv/pgdata /run/right/initial-data && sudo mv /run/right/srv/pgdata /srv/pgdata && sudo mv /run/right/run/pg-join.pid /run/pg-join.pid'
+    remote "$target" 'sudo mkdir -m 700 /srv/pg-transfer && sudo tar -C /srv/pg-transfer -xf -' <"$tmp/$name.tar"
+    remote "$target" 'sudo mv /srv/pgdata /srv/pg-transfer/initial-data && sudo mv /srv/pg-transfer/srv/pgdata /srv/pgdata && sudo mv /srv/pg-transfer/run/pg-join.pid /run/pg-join.pid'
+  else
+    remote "$target" "sudo mkdir /run/$name && sudo tar -C /run/$name -xf -" <"$tmp/$name.tar"
   fi
 }
 
 restore_donor() {
   local target=$1 name=$2
   [[ $target == failed-target || $target == retry-target || $target == join-candidate ]]
+  local checkpoint="/run/$name/run/checkpoint"
+  if [[ ${APP_MODE:-} == databases && $name == right ]]; then
+    checkpoint=/srv/pg-transfer/run/checkpoint
+  fi
   echo "Restoring $name on $target" >&3
-  if ! remote "$target" "sudo criu restore -D /run/$name/run/checkpoint -o restore.log --restore-detached"; then
-    remote "$target" "sudo tail -c 5000 /run/$name/run/checkpoint/restore.log" >&2 || true
+  if ! remote "$target" "sudo criu restore -D $checkpoint -o restore.log --restore-detached"; then
+    remote "$target" "sudo tail -c 5000 $checkpoint/restore.log" >&2 || true
     return 1
   fi
   echo "Restored $name on $target" >&3
