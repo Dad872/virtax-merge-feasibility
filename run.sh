@@ -60,70 +60,23 @@ mkdir seed
 printf 'instance-id: merge-lab\nlocal-hostname: merge-lab\n' >meta-data
 printf '#cloud-config\nssh_authorized_keys:\n  - %s\n' "$(cat ~/.ssh/id_ed25519.pub)" >user-data
 genisoimage -quiet -output seed/seed.iso -volid cidata -joliet -rock user-data meta-data
-python3 - "$address" >http.log 2>&1 <<'PY' &
-from http.server import BaseHTTPRequestHandler, HTTPServer
-import re, sys
-from pathlib import Path
-data = Path("seed/seed.iso").read_bytes()
-class Seed(BaseHTTPRequestHandler):
-    def do_HEAD(self):
-        self.serve(False)
-    def do_GET(self):
-        self.serve(True)
-    def serve(self, body):
-        if self.path != "/seed.iso":
-            return self.send_error(404)
-        start, end = 0, len(data)-1
-        if "Range" in self.headers:
-            match = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers["Range"])
-            if not match:
-                return self.send_error(416)
-            start = int(match[1])
-            if match[2]:
-                end = min(end, int(match[2]))
-            if start > end:
-                return self.send_error(416)
-            self.send_response(206)
-            self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
-        else:
-            self.send_response(200)
-        self.send_header("Content-Length", str(end-start+1))
-        self.send_header("Accept-Ranges", "bytes")
-        self.send_header("Content-Type", "application/octet-stream")
-        self.end_headers()
-        if body:
-            self.wfile.write(data[start:end+1])
-HTTPServer((sys.argv[1], 8080), Seed).serve_forever()
-PY
-server=$!
-trap 'kill "$server" 2>/dev/null || true' EXIT
-stage=seed-url
-curl -fsS --retry 3 -o /dev/null "http://$address:8080/seed.iso"
+stage=boot-download
 boot=$(vx disk from-url https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.raw --name boot --json | jq -er .id)
-seed=$(vx disk from-url "http://$address:8080/seed.iso" --name seed --json | jq -er .id)
-stage=seed
-if ! vx disk wait "$seed" >seed-result 2>&1; then
-  echo "Seed import failed" >&3
-  vx disk get "$seed" --json >seed-state 2>&1 || true
-  python3 - <<'PY' >&3
-import re
-from pathlib import Path
-for name in ("seed-result", "seed-state"):
-    s = Path(name).read_text()
-    keywords = ("could not", "failed", "not ready", "not found", "public", "private",
-                "address", "block", "range", "http", "url", "scheme", "https", "refused",
-                "forbidden", "proxy", "connect", "timeout", "download", "status", "length",
-                "size", "bytes", "sector", "multiple", "file", "content", "network",
-                "worker", "disk", "waiting", "pool", "enough", "space", "valid", "invalid",
-                "not", "allowed", "error", "unsupported", "rejected", "redirect", "denied",
-                "missing", "response", "expected", "head", "get", "request", "read", "write",
-                "fetch", "reserved", "local", "loopback", "access", "bad", "port", "host")
-    print(name, [w for w in keywords if w in s.lower()])
-PY
-  grep -Eio 'connection refused|timed out|not allowed|not permitted|private address|not public|not supported|[0-9]+ bytes|not a multiple|range|http status|reserved|unreachable|too small|too large|invalid|forbidden|unsupported|unexpected|failed|error' seed-result | sort -u >&3 || true
-  awk '/"HEAD |"GET / {print $6,$9}' http.log >&3
-  exit 1
-fi
+stage=seed-builder
+seed=$(vx disk create 64M --name seed --json | jq -er .id)
+helper=$(vx disk from-image docker.io/library/busybox:1.37 --name helper --json | jq -er .id)
+vx disk wait "$seed"
+vx disk wait "$helper"
+builder=$(vx machine create "$helper" --name prepare --memory 512M --block "seed=$seed" --wait --json -- sleep 900 | jq -er .id)
+stage=seed-write
+vx machine exec "$builder" --input -- sh -ec '
+    test -b /dev/vdb
+    test "$(cat /sys/block/vdb/size)" = 131072
+    dd of=/dev/vdb bs=2048
+    sync
+' <seed/seed.iso
+vx machine stop "$builder" --wait
+vx machine remove "$builder"
 stage=boot-image
 vx disk wait "$boot"
 vx disk grow "$boot" 8G
