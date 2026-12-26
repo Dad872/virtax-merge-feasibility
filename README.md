@@ -2,6 +2,19 @@
 
 The experiment starts a Debian EFI guest on Virtax 0.1.21 and forks it twice. The target and both donors edit a shared project. Each donor starts a Python process. A disposable target fork receives the merged files and the two restored processes.
 
+## Merge existing branches
+
+Use a trusted, isolated Virtax 0.1.21 cluster from a Linux control host with Bash, Python 3.11+, jq, OpenSSH, OpenSSL and an authenticated vx CLI. The command expects the Debian EFI layout used by run.sh. Use the same private network, an OCI relay with nc, and SSH access as debian with noninteractive sudo. Each guest needs /opt/filemerge.py and /opt/probe.py, CRIU, and DHCP on replacement Ethernet adapters. The common point must predate the branch edits, with boot and seed disks and the eth0 device. Supply distinct machine IDs and a project under /srv/work. The project must be quiescent.
+
+    bash join.sh plan "$POINT" "$TARGET" "$LEFT" "$RIGHT" "$NETWORK" "$RELAY" /srv/work/clean
+    bash join.sh merge "$POINT" "$TARGET" "$LEFT" "$RIGHT" "$NETWORK" "$RELAY" /srv/work/clean
+
+Plan reads a temporary fork of the common point, reports changes and exits 2 on conflicts. Merge repeats the checks, captures the target and restores the two managed donor probes into a new candidate. The target must have the original probe and each donor its own left or right probe. The command prints the verified candidate ID. The original machines stay running. The operator owns the returned candidate and any retained target point.
+
+The command accepts the managed processes used in this experiment. It does not discover arbitrary programs, migrate external connections or verify that the supplied ancestor is the correct one. Keep the controller and archives private. The separate Virtax merge command workflow exercises the CLI on fresh machines.
+
+[Command verification on real Virtax](https://github.com/Dad872/virtax-merge-feasibility/actions/runs/51938583917) at commit 56a1cc9 covered conflict rejection, a clean plan, a successful join and independent checks of all originals and the candidate.
+
 ## Run
 
 Use **Virtax ten-trial isolation suite** in GitHub Actions. The workflow uses a standard Ubuntu 26.04 x86-64 runner with KVM, kernel 6.17 or later and at least 80 GiB free. It changes the fresh runner's network and storage configuration. Use only disposable infrastructure.
