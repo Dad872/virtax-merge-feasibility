@@ -45,7 +45,7 @@ discard_fork() {
   unset "machine[$name]" "endpoint[$name]"
 }
 
-declare -A pid proof initial last
+declare -A pid proof initial last checkpoint_counter
 declare -A owner=([original]=base [left]=left [right]=right)
 challenge=$(openssl rand -hex 32)
 
@@ -55,17 +55,17 @@ record_process() {
     remote "${owner[$name]}" "sudo python3 /opt/probe.py $name ask $challenge"
   )
   [[ ${proof[$name]} =~ ^[a-f0-9]{64}$ && ${initial[$name]} =~ ^[0-9]+$ ]]
-  last[$name]=${initial[$name]}
+  last[${owner[$name]}/$name]=${initial[$name]}
 }
 
 check_process() {
-  local host=$1 name=$2 p h count
+  local host=$1 name=$2 p h count previous
   read -r p h count < <(remote "$host" "sudo python3 /opt/probe.py $name ask $challenge")
   [[ $p == "${pid[$name]}" && $h == "${proof[$name]}" && $count =~ ^[0-9]+$ ]]
-  (( count > last[$name] ))
-  echo "$host/$name: PID and memory proof match, counter ${last[$name]} -> $count" >&3
-  # Keep each original's timeline independent of its clones.
-  if [[ $host == "${owner[$name]}" ]]; then last[$name]=$count; fi
+  previous=${last[$host/$name]:-${checkpoint_counter[$name]}}
+  (( count > previous ))
+  echo "$host/$name: PID and memory proof match, counter $previous -> $count" >&3
+  last[$host/$name]=$count
 }
 
 check_files() {
@@ -91,6 +91,8 @@ check_originals() {
 
 export_donor() {
   local name=$1
+  check_process "$name" "$name"
+  checkpoint_counter[$name]=${last[$name/$name]}
   # The workspace is read-only here. Only transient CRIU data goes into /run.
   remote "$name" "sudo python3 - ${pid[$name]} $name" >"$tmp/$name.tar" <<'PY'
 import subprocess, sys, tarfile, tempfile
@@ -137,6 +139,7 @@ for name in base left right; do
 done
 check_originals before
 stage=target-point
+checkpoint_counter[original]=${last[base/original]}
 target_point=$(capture base target-before-merge)
 for name in left right; do
   stage="export-$name"
@@ -145,9 +148,13 @@ done
 
 stage=failed-candidate
 fork_from failed-target "$target_point"
+stage=candidate-baseline
 check_files failed-target base
+stage=stage-left
 stage_donor failed-target left
+stage=restore-left
 restore_donor failed-target left
+stage=verify-left
 check_process failed-target left
 echo 'First donor restored on disposable target' >&3
 stage=injected-failure
