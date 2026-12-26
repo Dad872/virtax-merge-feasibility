@@ -146,7 +146,7 @@ start() {
   local offset=100000
   if [[ $2 == right ]]; then offset=200000; fi
   if [[ $2 == original ]]; then offset=30000; fi
-  remote "$1" "sudo sh -c 'echo $offset > /proc/sys/kernel/ns_last_pid && setsid python3 /opt/probe.py $2 serve </dev/null >/dev/null 2>&1 &'"
+  openssl rand 32 | remote "$1" "sudo sh -c 'echo $offset > /proc/sys/kernel/ns_last_pid && python3 /opt/probe.py $2 launch'"
   sleep 1
 }
 echo "CRIU check passed" >&3

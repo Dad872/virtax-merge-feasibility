@@ -108,8 +108,11 @@ for name in left right; do
   start "$name" "$name"
 done
 for name in original left right; do record_process "$name"; done
+stage=distinct-proofs
 [[ ${proof[left]} != "${proof[right]}" && ${proof[left]} != "${proof[original]}" && ${proof[right]} != "${proof[original]}" ]]
+stage=distinct-pids
 [[ ${pid[left]} != "${pid[right]}" && ${pid[left]} != "${pid[original]}" && ${pid[right]} != "${pid[original]}" ]]
+stage=baseline
 for name in base left right; do
   remote "$name" 'cd /srv/work && find . -mindepth 1 -printf "%y %m %P\n" | LC_ALL=C sort && sha256sum -- *' >"$tmp/expected-$name"
 done
