@@ -15,6 +15,16 @@ The command accepts the managed processes used in this experiment. It does not d
 
 [Command verification on real Virtax](https://github.com/Dad872/virtax-merge-feasibility/actions/runs/51938583917) at commit 56a1cc9 covered conflict rejection, a clean plan, a successful join and independent checks of all originals and the candidate.
 
+## Redis and PostgreSQL
+
+The **Redis and PostgreSQL on Virtax** workflow provisions the Debian EFI guests and exercises the database profile. The target runs the original probe. The left donor runs Redis with persistence and TCP disabled. The right donor runs PostgreSQL 15 with an open local client transaction inside its own IPC namespace. Both servers start after the fork. This is for trusted, controlled lab workloads.
+
+    APP_MODE=databases bash join.sh merge "$POINT" "$TARGET" "$LEFT" "$RIGHT" "$NETWORK" "$RELAY" /srv/work/clean
+
+The profile requires the database setup in run.sh and apps.py on the guests. The controller captures Redis and the PostgreSQL process tree with CRIU in leave-running mode. It transfers the PostgreSQL data directory with the checkpoint and restores it only on the disposable candidate. The fixture holds the database quiet during export. Do not use it with concurrent writes, production data or external clients. This is a transfer of separate services. It does not reconcile divergent writes to one database.
+
+[Verified run](https://github.com/Dad872/virtax-merge-feasibility/actions/runs/51940687859) at commit 90f9ad7 checked Redis PID, run ID, a memory-only value, ordered list and advancing counter. PostgreSQL answered from backend 200011 with transaction 725 before and after the merge. Its open session saw seven rows while another session saw zero. After committing on the candidate, a separate candidate connection saw seven rows. The donor transaction remained open with zero rows visible to an independent reader. The original machines passed their file and process checks. The run used one free standard GitHub runner.
+
 ## Run
 
 Use **Virtax ten-trial isolation suite** in GitHub Actions. The workflow uses a standard Ubuntu 26.04 x86-64 runner with KVM, kernel 6.17 or later and at least 80 GiB free. It changes the fresh runner's network and storage configuration. Use only disposable infrastructure.
