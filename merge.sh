@@ -3,8 +3,11 @@
 # Only throwaway forks receive checkpoint files and restored processes.
 capture() {
   local machine_name=$1 snapshot_name=$2 id
-  id=$(vx machine capture "${machine[$machine_name]}" --name "$snapshot_name" --json | jq -er .id)
-  vx point wait "$id" >/dev/null
+  echo "Capture $snapshot_name, worker disk free $(df -BG --output=avail / | tail -1 | tr -d ' ')" >&3
+  id=$(timeout 45s vx machine capture "${machine[$machine_name]}" --name "$snapshot_name" --json | jq -er .id)
+  echo "Waiting for $snapshot_name" >&3
+  timeout 65s vx point wait "$id" >/dev/null
+  echo "Point ready: $snapshot_name" >&3
   printf '%s\n' "$id"
 }
 
@@ -15,10 +18,11 @@ fork_from() {
   for disk in boot seed; do
     source=$(jq -er --arg d "$disk" '.disks[] | select(.name==$d) | .disk' <<<"$info")
     copy=$(vx disk copy "$source" --name "$name-$disk" --json | jq -er .id)
-    vx disk wait "$copy"
+    timeout 65s vx disk wait "$copy"
     disks[$disk]=$copy
   done
-  machine[$name]=$(vx machine create "${disks[boot]}" --point "$point" --name "$name" \
+  echo "Starting $name" >&3
+  machine[$name]=$(timeout 65s vx machine create "${disks[boot]}" --point "$point" --name "$name" \
     --block "seed=${disks[seed]}" --net "eth0=$net" --wait --json | jq -er .id)
   connect "$name"
 }

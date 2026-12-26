@@ -6,13 +6,13 @@ on:
     paths: [.github/workflows/virtax.yml, merge.sh, probe.py, run.sh]
 concurrency:
   group: disposable-target
-  cancel-in-progress: false
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
   merge:
     runs-on: ubuntu-26.04
-    timeout-minutes: 35
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
         with:

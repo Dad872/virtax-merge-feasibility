@@ -24,8 +24,8 @@ print('KVM_CREATE_VM passed')
 PY
 echo 'KVM_CREATE_VM passed' >&3
 free_gib=$(df -BG --output=avail / | tail -1 | tr -dc 0-9)
-if (( free_gib < 86 )); then
-  echo "Insufficient space for 64 GiB pool and worker reserve: $free_gib GiB" >&3
+if (( free_gib < 80 )); then
+  echo "Insufficient space for 48 GiB pool and worker reserve: $free_gib GiB" >&3
   exit 1
 fi
 stage=host-packages
@@ -42,7 +42,7 @@ curl -fsSL --retry 3 -o virtax-install "https://storage.googleapis.com/virtax-re
 echo 'dbb0571fd39cd406c2f942604082dab9ca03817319a75e8f544c7a84ae52b7fb  virtax-install' | sha256sum -c
 chmod +x virtax-install
 ./virtax-install init --example single-node
-sed -i -E "s/ubuntu@192\.0\.2\.10/$USER@$address/; s/192\.0\.2\.10/$address/g; s/^outside = .*/outside = \"$card\"/; s/^version = .*/version = \"$VIRTAX_VERSION\"/; s/^size = .*/size = \"64GiB\"/" cluster.toml
+sed -i -E "s/ubuntu@192\.0\.2\.10/$USER@$address/; s/192\.0\.2\.10/$address/g; s/^outside = .*/outside = \"$card\"/; s/^version = .*/version = \"$VIRTAX_VERSION\"/; s/^size = .*/size = \"48GiB\"/" cluster.toml
 stage=install
 if sudo iptables -nL DOCKER-USER >/dev/null 2>&1; then
   sudo iptables -I DOCKER-USER -s 10.64.0.0/10 -o "$card" -j ACCEPT
@@ -91,7 +91,7 @@ vx disk wait "$boot"
 vx disk grow "$boot" 8G
 declare -A machine endpoint
 stage=boot
-machine[base]=$(vx machine create "$boot" --kind efi --name base --cpus 1 --memory 2G --block "seed=$seed" --net "eth0=$net" --wait --json | jq -er .id)
+machine[base]=$(vx machine create "$boot" --kind efi --name base --cpus 1 --memory 1G --block "seed=$seed" --net "eth0=$net" --wait --json | jq -er .id)
 connect() {
   local name=$1
   endpoint[$name]=$(vx machine get "${machine[$name]}" --json | jq -er '[.. | objects | select(.name? == "eth0") | .address? | strings | select(test("^[0-9.]+$"))][0]')
