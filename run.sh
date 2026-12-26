@@ -71,7 +71,7 @@ seed=$(vx disk create 64M --name seed --json | jq -er .id)
 helper=$(vx disk from-image docker.io/library/busybox:1.37 --name helper --json | jq -er .id)
 vx disk wait "$seed"
 vx disk wait "$helper"
-builder=$(vx machine create "$helper" --name prepare --memory 512M --block "seed=$seed" --wait --json -- sleep 900 | jq -er .id)
+builder=$(vx machine create "$helper" --name prepare --memory 512M --block "seed=$seed" --wait --json -- sleep 1800 | jq -er .id)
 stage=seed-write
 vx machine exec "$builder" --input -- sh -ec '
     test -b /dev/vdb
@@ -83,7 +83,7 @@ stage=release-seed
 vx machine stop "$builder" --wait
 vx machine remove "$builder"
 stage=relay
-builder=$(vx machine create "$helper" --name relay --memory 512M --net "eth0=$net" --wait --json -- sleep 900 | jq -er .id)
+builder=$(vx machine create "$helper" --name relay --memory 512M --net "eth0=$net" --wait --json -- sleep 1800 | jq -er .id)
 
 
 stage=boot-image
@@ -97,7 +97,7 @@ connect() {
   endpoint[$name]=$(vx machine get "${machine[$name]}" --json | jq -er '[.. | objects | select(.name? == "eth0") | .address? | strings | select(test("^[0-9.]+$"))][0]')
   echo "Obtained guest address for $name" >&3
   local attempts=30
-  if [[ $name != base ]]; then attempts=8; fi
+  if [[ $name != base ]]; then attempts=6; fi
   for ((i=1; i<=attempts; i++)); do
     if remote "$name" true 2>ssh-error; then return; fi
     sleep 2
@@ -153,46 +153,4 @@ echo "CRIU check passed" >&3
 stage=ancestor
 start base original
 sleep 2
-point=$(vx machine capture "${machine[base]}" --name ancestor --json | jq -er .id)
-vx point wait "$point"
-info=$(vx point get "$point" --json)
-for name in left right; do
-  stage="fork-$name"
-  for disk in boot seed; do
-    source=$(jq -er --arg d "$disk" '.disks[] | select(.name==$d) | .disk' <<<"$info")
-    copy=$(vx disk copy "$source" --name "$name-$disk" --json | jq -er .id)
-    vx disk wait "$copy"
-    if [[ $disk == boot ]]; then b=$copy; else s=$copy; fi
-  done
-  machine[$name]=$(vx machine create "$b" --point "$point" --name "$name" --block "seed=$s" --net "eth0=$net" --wait --json | jq -er .id)
-  connect "$name"
-  remote "$name" "sudo sh -c 'echo $name > /srv/work/$name'"
-  start "$name" "$name"
-done
-echo "Two forks reached by SSH" >&3
-stage=prechecks
-challenge=$(openssl rand -hex 32)
-declare -A proof count pid
-for name in original left right; do
-  host=$name
-  if [[ $name == original ]]; then host=base; fi
-  read -r "pid[$name]" "proof[$name]" "count[$name]" < <(remote "$host" "sudo python3 /opt/probe.py $name ask $challenge")
-  [[ ${proof[$name]} =~ ^[a-f0-9]{64}$ ]]
-done
-[[ ${proof[left]} != "${proof[right]}" ]]
-[[ ${pid[left]} != "${pid[right]}" && ${pid[left]} != "${pid[original]}" && ${pid[right]} != "${pid[original]}" ]]
-for name in left right; do
-  stage="dump-$name"
-  remote "$name" "sudo mkdir /run/checkpoint && sudo criu dump -t ${pid[$name]} -D /run/checkpoint -o dump.log --leave-running"
-  remote "$name" "sudo tar -C / -cf - run/checkpoint srv/work/$name" | remote base "sudo mkdir /run/$name && sudo tar -C /run/$name -xf -"
-  stage="restore-$name"
-  remote base "sudo cp /run/$name/srv/work/$name /srv/work/ && sudo criu restore -D /run/$name/run/checkpoint -o restore.log --restore-detached"
-done
-stage=verify
-for name in original left right; do
-  read -r p h c < <(remote base "sudo python3 /opt/probe.py $name ask $challenge")
-  [[ $p == "${pid[$name]}" && $h == "${proof[$name]}" && $c -gt ${count[$name]} ]]
-  echo "$name: matching challenge response, counter ${count[$name]} -> $c" >&3
-done
-remote base 'cd /srv/work && test "$(ls -1 | xargs)" = "base left right" && test "$(cat base left right | xargs)" = "common left right"'
-echo 'PASS: one two-donor Virtax process transfer with disjoint files' >&3
+source "$root/merge.sh"

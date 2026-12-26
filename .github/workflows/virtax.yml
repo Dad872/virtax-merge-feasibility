@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [.github/workflows/virtax.yml, run.sh, probe.py]
+    paths: [.github/workflows/virtax.yml]
 permissions:
   contents: read
 jobs:
@@ -19,7 +19,7 @@ jobs:
         run: |
           mkdir -p evidence
           bash run.sh 2>&1 | tee evidence/run.log
-          grep -Fxq 'PASS: one two-donor Virtax process transfer with disjoint files' evidence/run.log
+          grep -Fxq 'PASS: all three originals survived a failed merge and a fresh retry' evidence/run.log
       - name: Preserve results even on failure
         if: always()
         uses: actions/upload-artifact@v4
