@@ -6,7 +6,6 @@ import re
 import subprocess
 import sys
 import threading
-import time
 import tkinter as tk
 
 events = queue.Queue()
@@ -54,11 +53,10 @@ def stream():
 recorder = None
 seen = set()
 state = {}
-started = 0
 
 
 def show(line):
-    global recorder, started
+    global recorder
     if line == "CRIU check passed":
         screen("Can two running branches become one?",
                "We fork a live machine, change the project in parallel and keep the running programs.",
@@ -73,8 +71,7 @@ def show(line):
             "-draw_mouse", "0", "-video_size", "1440x810", "-framerate", "12",
             "-i", os.environ["DISPLAY"], "-c:v", "libx264", "-preset", "veryfast",
             "-threads", "2", "-crf", "19", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-            str(out / "demo.mp4")])
-        started = time.monotonic()
+            str(out / "demo.mp4")], stdin=subprocess.DEVNULL)
     elif line.startswith("Ancestor point:"):
         state["point"] = line.split()[-1]
     elif line.startswith("Live machines:"):
@@ -86,15 +83,21 @@ def show(line):
                 "Each branch now has its own project edits."])
     elif line.startswith("PostgreSQL backend="):
         state["pg"] = line
-        if "pg" not in seen:
-            seen.add("pg")
-            state["before"] = line
-            screen("What would a restart lose?",
-                   "The Redis data exists only in memory. PostgreSQL has pending writes in a live session.",
-                   ["Before the merge", state["redis"], line,
-                    "The transaction sees 11 rows. A second connection sees 0."])
     elif line.startswith("Redis:"):
         state["redis"] = line
+    elif line.startswith("after-command: right "):
+        screen("One candidate, both services running",
+               "The candidate matches the expected files. Its Redis data and live transaction also match.",
+               ["Candidate   " + state["candidate"], state["redis_check"], state["pg_check"],
+                "Before   " + state["before"], "After    " + state["pg"]])
+    elif line.startswith("after-conflict: right "):
+        if "pg" not in seen:
+            seen.add("pg")
+            state["before"] = state["pg"]
+            screen("What would a restart lose?",
+                   "The Redis data exists only in memory. PostgreSQL has pending writes in a live session.",
+                   ["Before the merge", state["redis"], state["before"],
+                    "The transaction sees 11 rows. A second connection sees 0."])
     elif line.startswith("CONFLICT "):
         state.setdefault("conflicts", []).append(line)
     elif line == "Conflict plan rejected with exit 2":
@@ -126,11 +129,6 @@ def show(line):
         state["redis_check"] = line
     elif line.startswith("command-target/right:"):
         state["pg_check"] = line
-    elif line.startswith("after-command: right "):
-        screen("One candidate, both services running",
-               "The candidate matches the expected files. Its Redis data and live transaction also match.",
-               ["Candidate   " + state["candidate"], state["redis_check"], state["pg_check"],
-                "Before   " + state["before"], "After    " + state["pg"]])
     elif line.startswith("Committed "):
         state["commit"] = line
     elif line.startswith("PASS: Redis state"):
@@ -147,10 +145,13 @@ def poll():
         line = events.get()
         if line is None:
             if not recorder or "commit" not in state:
-                raise SystemExit("incomplete evidence")
+                raise RuntimeError("incomplete evidence")
             root.after(11500, finish)
             return
         show(line)
+        if line.startswith(("after-conflict: right ", "after-command: right ", "PASS: PostgreSQL restore failed")):
+            root.after(6700, poll)
+            return
     root.after(80, poll)
 
 
@@ -160,6 +161,16 @@ def finish():
     root.destroy()
 
 
+def stop_on_error(kind, error, traceback):
+    root.quit()
+    if recorder and recorder.poll() is None:
+        recorder.terminate()
+    print(f"Recording failed: {kind.__name__} at line {traceback.tb_lineno}", file=sys.stderr)
+
+
+root.report_callback_exception = stop_on_error
 threading.Thread(target=stream, daemon=True).start()
 root.after(80, poll)
 root.mainloop()
+if not recorder or recorder.poll() is None or "commit" not in state:
+    sys.exit("incomplete recording")
