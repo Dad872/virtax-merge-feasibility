@@ -1,0 +1,27 @@
+name: Virtax merge feasibility
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/virtax.yml, run.sh, probe.py]
+permissions:
+  contents: read
+jobs:
+  merge:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check host and run isolated experiment
+        run: |
+          mkdir -p evidence
+          bash -o pipefail run.sh 2>&1 | tee evidence/run.log
+      - name: Preserve results even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: virtax-feasibility
+          path: evidence/
+          retention-days: 7
