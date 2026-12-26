@@ -109,6 +109,24 @@ if ! remote base 'sudo apt-get -o Acquire::Retries=2 update -qq && sudo apt-get 
 fi
 stage=criu-check
 remote base 'sudo criu check'
+if [[ ${APP_MODE:-} == databases ]]; then
+  stage=database-packages
+  remote base 'sudo sh -s' <<'DB'
+set -eu
+printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d
+chmod 755 /usr/sbin/policy-rc.d
+export DEBIAN_FRONTEND=noninteractive
+apt-get -o Acquire::Retries=2 install -y -qq redis-server postgresql-15 python3-psycopg2
+install -d -m 700 -o redis -g redis /run/redis-join /srv/redis-join
+install -d -m 700 -o postgres -g postgres /run/pg-join /srv/pgdata
+cd /tmp
+runuser -u postgres -- /usr/lib/postgresql/15/bin/initdb -D /srv/pgdata -A trust --no-locale
+redis-server --version
+/usr/lib/postgresql/15/bin/postgres --version
+DB
+  remote base 'sudo tee /opt/apps.py >/dev/null' <"$root/apps.py"
+  echo "Redis and PostgreSQL installed in the common guest" >&3
+fi
 stage=network
 remote base 'sudo sh -s' <<'NET'
 set -eu
@@ -135,7 +153,11 @@ start() {
   local offset=100000
   if [[ $2 == right ]]; then offset=200000; fi
   if [[ $2 == original ]]; then offset=30000; fi
-  openssl rand 32 | remote "$1" "sudo sh -c 'echo $offset > /proc/sys/kernel/ns_last_pid && python3 /opt/probe.py $2 launch'"
+  local launch="python3 /opt/probe.py $2 launch"
+  if [[ ${APP_MODE:-} == databases && $2 != original ]]; then
+    launch="python3 /opt/apps.py launch $2"
+  fi
+  openssl rand 32 | remote "$1" "sudo sh -c 'echo $offset > /proc/sys/kernel/ns_last_pid && $launch'"
   sleep 1
 }
 echo "CRIU check passed" >&3

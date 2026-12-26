@@ -1,0 +1,37 @@
+name: Redis and PostgreSQL on Virtax
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/databases.yml, apps.py]
+permissions:
+  contents: read
+concurrency:
+  group: virtax-databases
+  cancel-in-progress: false
+jobs:
+  databases:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 16
+    env:
+      APP_MODE: databases
+      CLI_ONLY: 1
+      TRIAL: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify database continuity and isolated commit
+        shell: bash
+        run: |
+          mkdir -p evidence
+          python3 -m py_compile apps.py
+          bash run.sh 2>&1 | tee evidence/run.log
+          grep -Fxq 'PASS: Redis state and PostgreSQL open transaction survived the merge' evidence/run.log
+          grep -Fxq 'PASS: command rejected the conflict, planned and verified a live merge' evidence/run.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: database-evidence
+          path: evidence/run.log
+          retention-days: 7

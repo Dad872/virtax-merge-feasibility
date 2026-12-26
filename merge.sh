@@ -144,6 +144,12 @@ if [[ ${CLI_ONLY:-0} == 1 ]]; then
   check_candidate command-target
   for name in original left right; do check_process command-target "$name"; done
   check_originals after-command
+  if [[ ${APP_MODE:-} == databases ]]; then
+    stage=commit-on-candidate
+    remote command-target 'sudo python3 /opt/apps.py commit' >&3
+    check_originals after-commit
+    echo 'PASS: Redis state and PostgreSQL open transaction survived the merge' >&3
+  fi
   echo 'PASS: command rejected the conflict, planned and verified a live merge' >&3
   exit 0
 fi

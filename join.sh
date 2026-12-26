@@ -6,6 +6,7 @@ usage() {
   echo 'Usage: bash join.sh plan|merge POINT TARGET LEFT RIGHT NETWORK RELAY PROJECT'
   echo 'PROJECT is an absolute guest path under /srv/work. The common point must predate the edits.'
   echo 'The guests must have /opt/filemerge.py, /opt/probe.py, CRIU and SSH configured.'
+  echo 'Use APP_MODE=databases for a prepared Redis left and PostgreSQL right branch.'
 }
 if [[ ${1:-} == --help ]]; then usage; exit 0; fi
 if [[ $# != 8 || ( $1 != plan && $1 != merge ) ]]; then usage >&2; exit 64; fi

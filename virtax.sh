@@ -50,10 +50,24 @@ declare -A pid proof initial last checkpoint_counter
 declare -A owner=([original]=base [left]=left [right]=right)
 challenge=$(openssl rand -hex 32)
 
+observe() {
+  local host=$1 name=$2
+  if [[ ${APP_MODE:-} == databases && $name != original ]]; then
+    remote "$host" "sudo python3 /opt/apps.py ask $name $challenge" 2>"$tmp/app-check"
+    if [[ $name == right ]]; then
+      grep -E '^PostgreSQL backend=[0-9]+ txid=[0-9]+ session_rows=7 independent_rows=0$' "$tmp/app-check" >&3
+    else
+      echo "Redis: persistence disabled, key and list present" >&3
+    fi
+  else
+    remote "$host" "sudo python3 /opt/probe.py $name ask $challenge"
+  fi
+}
+
 record_process() {
   local name=$1
   read -r "pid[$name]" "proof[$name]" "initial[$name]" < <(
-    remote "${owner[$name]}" "sudo python3 /opt/probe.py $name ask $challenge"
+    observe "${owner[$name]}" "$name"
   )
   [[ ${proof[$name]} =~ ^[a-f0-9]{64}$ && ${initial[$name]} =~ ^[0-9]+$ ]]
   last[${owner[$name]}/$name]=${initial[$name]}
@@ -61,7 +75,7 @@ record_process() {
 
 check_process() {
   local host=$1 name=$2 p h count previous
-  read -r p h count < <(remote "$host" "sudo python3 /opt/probe.py $name ask $challenge")
+  read -r p h count < <(observe "$host" "$name")
   [[ $p == "${pid[$name]}" && $h == "${proof[$name]}" && $count =~ ^[0-9]+$ ]]
   previous=${last[$host/$name]:-${checkpoint_counter[$name]}}
   (( count > previous ))
@@ -74,14 +88,17 @@ export_donor() {
   check_process "$name" "$name"
   checkpoint_counter[$name]=${last[$name/$name]}
   # The workspace is read-only here. Only transient CRIU data goes into /run.
-  remote "$name" "sudo python3 - ${pid[$name]} $name" >"$tmp/$name.tar" <<'PY'
+  remote "$name" "sudo python3 - ${pid[$name]} $name ${APP_MODE:-probes}" >"$tmp/$name.tar" <<'PY'
 import subprocess, sys, tarfile, tempfile
-pid, name = sys.argv[1:]
+pid, name, profile = sys.argv[1:]
 with tempfile.TemporaryDirectory(dir="/run") as checkpoint:
     subprocess.run(["criu", "dump", "-t", pid, "-D", checkpoint, "-o", "dump.log",
                     "--leave-running"], check=True, stdout=sys.stderr)
     with tarfile.open(mode="w|", fileobj=sys.stdout.buffer) as bundle:
         bundle.add(checkpoint, arcname="run/checkpoint")
+        if profile == "databases" and name == "right":
+            bundle.add("/srv/pgdata", arcname="srv/pgdata")
+            bundle.add("/run/pg-join.pid", arcname="run/pg-join.pid")
 PY
   test -s "$tmp/$name.tar"
   check_process "$name" "$name"
@@ -92,6 +109,9 @@ stage_donor() {
   [[ $target == failed-target || $target == retry-target || $target == join-candidate ]]
   [[ $name == left || $name == right ]]
   remote "$target" "sudo mkdir /run/$name && sudo tar -C /run/$name -xf -" <"$tmp/$name.tar"
+  if [[ ${APP_MODE:-} == databases && $name == right ]]; then
+    remote "$target" 'sudo mv /srv/pgdata /run/right/initial-data && sudo mv /run/right/srv/pgdata /srv/pgdata && sudo mv /run/right/run/pg-join.pid /run/pg-join.pid'
+  fi
 }
 
 restore_donor() {
