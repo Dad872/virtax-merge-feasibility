@@ -137,7 +137,10 @@ if [[ ${CLI_ONLY:-0} == 1 ]]; then
   for name in original left right; do
     checkpoint_counter[$name]=${last[${owner[$name]}/$name]}
   done
-  bash "$root/join.sh" merge "${args[@]}" /srv/work/clean >"$tmp/cli-result"
+  if ! bash "$root/join.sh" merge "${args[@]}" /srv/work/clean >"$tmp/cli-result" 2>"$tmp/cli-diagnostics"; then
+    python3 "$root/diagnose.py" "$tmp/cli-diagnostics" >&3
+    exit 1
+  fi
   machine[command-target]=$(awk '/^Verified candidate / {print $3}' "$tmp/cli-result")
   [[ ${machine[command-target]} =~ ^mch_[a-zA-Z0-9]+$ ]]
   connect command-target

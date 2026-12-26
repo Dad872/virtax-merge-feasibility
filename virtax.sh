@@ -85,6 +85,7 @@ check_process() {
 
 export_donor() {
   local name=$1
+  echo "Checkpointing $name" >&3
   check_process "$name" "$name"
   checkpoint_counter[$name]=${last[$name/$name]}
   # The workspace is read-only here. Only transient CRIU data goes into /run.
@@ -92,8 +93,11 @@ export_donor() {
 import subprocess, sys, tarfile, tempfile
 pid, name, profile = sys.argv[1:]
 with tempfile.TemporaryDirectory(dir="/run") as checkpoint:
-    subprocess.run(["criu", "dump", "-t", pid, "-D", checkpoint, "-o", "dump.log",
-                    "--leave-running"], check=True, stdout=sys.stderr)
+    result = subprocess.run(["criu", "dump", "-t", pid, "-D", checkpoint, "-o", "dump.log",
+                             "--leave-running"], stdout=sys.stderr)
+    if result.returncode:
+        print(open(checkpoint + "/dump.log").read()[-4000:], file=sys.stderr)
+        sys.exit(result.returncode)
     with tarfile.open(mode="w|", fileobj=sys.stdout.buffer) as bundle:
         bundle.add(checkpoint, arcname="run/checkpoint")
         if profile == "databases" and name == "right":
@@ -103,6 +107,7 @@ PY
   test -s "$tmp/$name.tar"
   check_process "$name" "$name"
   check_donor_files "$name"
+  echo "Checkpoint verified for $name" >&3
 }
 stage_donor() {
   local target=$1 name=$2
@@ -117,7 +122,12 @@ stage_donor() {
 restore_donor() {
   local target=$1 name=$2
   [[ $target == failed-target || $target == retry-target || $target == join-candidate ]]
-  remote "$target" "sudo criu restore -D /run/$name/run/checkpoint -o restore.log --restore-detached"
+  echo "Restoring $name on $target" >&3
+  if ! remote "$target" "sudo criu restore -D /run/$name/run/checkpoint -o restore.log --restore-detached"; then
+    remote "$target" "sudo tail -c 5000 /run/$name/run/checkpoint/restore.log" >&2 || true
+    return 1
+  fi
+  echo "Restored $name on $target" >&3
 }
 
 connect() {

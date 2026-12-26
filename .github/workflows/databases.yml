@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [.github/workflows/databases.yml, apps.py]
+    paths: [.github/workflows/databases.yml, apps.py, diagnose.py, virtax.sh]
 permissions:
   contents: read
 concurrency:
