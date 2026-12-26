@@ -4,7 +4,7 @@ umask 077
 exec 3>&1
 exec >"$RUNNER_TEMP/private-run.log" 2>&1
 stage=host
-trap 'echo "Failed at $stage, line $LINENO" >&3' ERR
+trap 'rc=$?; echo "Failed at $stage, line $LINENO" >&3; exit "$rc"' ERR
 export VIRTAX_VERSION=0.1.21
 root=$PWD
 tmp=$(mktemp -d)
@@ -60,12 +60,52 @@ mkdir seed
 printf 'instance-id: merge-lab\nlocal-hostname: merge-lab\n' >meta-data
 printf '#cloud-config\nssh_authorized_keys:\n  - %s\n' "$(cat ~/.ssh/id_ed25519.pub)" >user-data
 genisoimage -quiet -output seed/seed.iso -volid cidata -joliet -rock user-data meta-data
-python3 -m http.server 8080 --bind "$address" --directory seed >http.log 2>&1 &
+python3 - "$address" >http.log 2>&1 <<'PY' &
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import re, sys
+from pathlib import Path
+data = Path("seed/seed.iso").read_bytes()
+class Seed(BaseHTTPRequestHandler):
+    def do_HEAD(self):
+        self.serve(False)
+    def do_GET(self):
+        self.serve(True)
+    def serve(self, body):
+        if self.path != "/seed.iso":
+            return self.send_error(404)
+        start, end = 0, len(data)-1
+        if "Range" in self.headers:
+            match = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers["Range"])
+            if not match:
+                return self.send_error(416)
+            start = int(match[1])
+            if match[2]:
+                end = min(end, int(match[2]))
+            if start > end:
+                return self.send_error(416)
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+        else:
+            self.send_response(200)
+        self.send_header("Content-Length", str(end-start+1))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Type", "application/octet-stream")
+        self.end_headers()
+        if body:
+            self.wfile.write(data[start:end+1])
+HTTPServer((sys.argv[1], 8080), Seed).serve_forever()
+PY
 server=$!
 trap 'kill "$server" 2>/dev/null || true' EXIT
 boot=$(vx disk from-url https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.raw --name boot --json | jq -er .id)
 seed=$(vx disk from-url "http://$address:8080/seed.iso" --name seed --json | jq -er .id)
-vx disk wait "$seed"
+stage=seed
+if ! vx disk wait "$seed" >seed-result 2>&1; then
+  grep -Eio 'connection refused|timed out|not allowed|not permitted|private address|not public|not supported|[0-9]+ bytes|not a multiple|range|http status|reserved|unreachable|too small|too large|invalid|forbidden|unsupported|unexpected|failed|error' seed-result | sort -u >&3 || true
+  awk '/"HEAD |"GET / {print $6,$9}' http.log >&3
+  exit 1
+fi
+stage=boot-image
 vx disk wait "$boot"
 vx disk grow "$boot" 8G
 declare -A machine endpoint port
