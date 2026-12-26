@@ -97,10 +97,29 @@ HTTPServer((sys.argv[1], 8080), Seed).serve_forever()
 PY
 server=$!
 trap 'kill "$server" 2>/dev/null || true' EXIT
+stage=seed-url
+curl -fsS --retry 3 -o /dev/null "http://$address:8080/seed.iso"
 boot=$(vx disk from-url https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.raw --name boot --json | jq -er .id)
 seed=$(vx disk from-url "http://$address:8080/seed.iso" --name seed --json | jq -er .id)
 stage=seed
 if ! vx disk wait "$seed" >seed-result 2>&1; then
+  echo "Seed import failed" >&3
+  vx disk get "$seed" --json >seed-state 2>&1 || true
+  python3 - <<'PY' >&3
+import re
+from pathlib import Path
+for name in ("seed-result", "seed-state"):
+    s = Path(name).read_text()
+    keywords = ("could not", "failed", "not ready", "not found", "public", "private",
+                "address", "block", "range", "http", "url", "scheme", "https", "refused",
+                "forbidden", "proxy", "connect", "timeout", "download", "status", "length",
+                "size", "bytes", "sector", "multiple", "file", "content", "network",
+                "worker", "disk", "waiting", "pool", "enough", "space", "valid", "invalid",
+                "not", "allowed", "error", "unsupported", "rejected", "redirect", "denied",
+                "missing", "response", "expected", "head", "get", "request", "read", "write",
+                "fetch", "reserved", "local", "loopback", "access", "bad", "port", "host")
+    print(name, [w for w in keywords if w in s.lower()])
+PY
   grep -Eio 'connection refused|timed out|not allowed|not permitted|private address|not public|not supported|[0-9]+ bytes|not a multiple|range|http status|reserved|unreachable|too small|too large|invalid|forbidden|unsupported|unexpected|failed|error' seed-result | sort -u >&3 || true
   awk '/"HEAD |"GET / {print $6,$9}' http.log >&3
   exit 1
