@@ -141,7 +141,10 @@ NET
 sleep 3
 connect base
 remote base 'sudo tee /opt/probe.py >/dev/null' <"$root/probe.py"
-remote base 'sudo mkdir /srv/work && sudo sh -c "echo common > /srv/work/base"'
+for script in filemerge.py cases.py; do
+  remote base "sudo tee /opt/$script >/dev/null" <"$root/$script"
+done
+remote base 'sudo mkdir /srv/work && sudo python3 /opt/cases.py populate ancestor /srv/work'
 start() {
   local offset=100000
   if [[ $2 == right ]]; then offset=200000; fi

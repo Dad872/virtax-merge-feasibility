@@ -1,9 +1,9 @@
-name: Virtax disposable target and recovery
+name: Virtax three-way merge and recovery
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [.github/workflows/virtax.yml, merge.sh, probe.py, run.sh]
+    paths: [.github/workflows/virtax.yml, merge.sh, probe.py, run.sh, filemerge.py, cases.py, test_filemerge.py]
 concurrency:
   group: disposable-target
   cancel-in-progress: true
@@ -17,11 +17,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Check file merge and negative cases
+        run: python3 -m unittest -v test_filemerge
       - name: Check host and run isolated experiment
         shell: bash
         run: |
           mkdir -p evidence
           bash run.sh 2>&1 | tee evidence/run.log
+          grep -Fxq 'PASS: three-way merge and conflict refusal matched independent file oracles' evidence/run.log
           grep -Fxq 'PASS: all three originals survived a failed merge and a fresh retry' evidence/run.log
       - name: Preserve results even on failure
         if: always()

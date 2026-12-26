@@ -68,10 +68,59 @@ check_process() {
   last[$host/$name]=$count
 }
 
+read_tree() {
+  remote "$1" "sudo python3 /opt/filemerge.py snapshot /srv/work/$2"
+}
+
 check_files() {
-  local name=$1 expected=$2
-  remote "$name" 'cd /srv/work && find . -mindepth 1 -printf "%y %m %P\n" | LC_ALL=C sort && sha256sum -- *' >"$tmp/actual"
-  cmp "$tmp/expected-$expected" "$tmp/actual"
+  local name=$1 expected=$2 case
+  for case in clean blocked; do
+    read_tree "$name" "$case" >"$tmp/actual"
+    cmp "$tmp/$expected-$case" "$tmp/actual"
+  done
+}
+
+check_candidate() {
+  read_tree "$1" clean >"$tmp/actual"
+  cmp "$tmp/expected-clean" "$tmp/actual"
+  read_tree "$1" blocked >"$tmp/actual"
+  cmp "$tmp/base-blocked" "$tmp/actual"
+  echo "$1: exact merged files and permissions, rejected tree untouched" >&3
+}
+
+prepare_plans() {
+  local case name role rc
+  for case in clean blocked; do
+    for name in base left right; do
+      role=$name
+      if [[ $name == base ]]; then role=target; fi
+      read_tree "$name" "$case" >"$tmp/$name-$case"
+      python3 "$root/cases.py" expected "$role" "$case" >"$tmp/oracle"
+      cmp "$tmp/oracle" "$tmp/$name-$case"
+    done
+    python3 "$root/cases.py" expected expected "$case" >"$tmp/expected-$case"
+    rc=0
+    python3 "$root/filemerge.py" plan "$tmp/ancestor-$case" "$tmp/base-$case" \
+      "$tmp/left-$case" "$tmp/right-$case" "$tmp/plan-$case" >"$tmp/conflicts-$case" || rc=$?
+    if [[ $case == clean ]]; then
+      [[ $rc == 0 ]]
+    else
+      [[ $rc == 2 ]]
+    fi
+    python3 "$root/cases.py" verify "$case" "$tmp/plan-$case" >&3
+    # Only the fixed, independently verified fixture names are public.
+    if [[ $case == blocked ]]; then
+      grep -E '^CONFLICT "(config.ini|logo.bin|obsolete.txt)" (overlapping-text|binary-content|delete-modify)$' "$tmp/conflicts-$case" >&3
+    fi
+  done
+}
+
+apply_files() {
+  local target=$1
+  [[ $target == failed-target || $target == retry-target ]]
+  check_files "$target" base
+  remote "$target" 'sudo python3 /opt/filemerge.py apply /srv/work/clean' <"$tmp/plan-clean"
+  check_candidate "$target"
 }
 
 check_originals() {
@@ -102,7 +151,6 @@ with tempfile.TemporaryDirectory(dir="/run") as checkpoint:
                     "--leave-running"], check=True, stdout=sys.stderr)
     with tarfile.open(mode="w|", fileobj=sys.stdout.buffer) as bundle:
         bundle.add(checkpoint, arcname="run/checkpoint")
-        bundle.add("/srv/work/" + name, arcname="srv/work/" + name)
 PY
   test -s "$tmp/$name.tar"
   check_process "$name" "$name"
@@ -112,7 +160,7 @@ stage_donor() {
   local target=$1 name=$2
   [[ $target == failed-target || $target == retry-target ]]
   [[ $name == left || $name == right ]]
-  remote "$target" "sudo mkdir /run/$name && sudo tar -C /run/$name -xf - && sudo cp /run/$name/srv/work/$name /srv/work/" <"$tmp/$name.tar"
+  remote "$target" "sudo mkdir /run/$name && sudo tar -C /run/$name -xf -" <"$tmp/$name.tar"
 }
 
 restore_donor() {
@@ -122,10 +170,16 @@ restore_donor() {
 }
 
 stage=branches
+for case in clean blocked; do
+  read_tree base "$case" >"$tmp/ancestor-$case"
+  python3 "$root/cases.py" expected ancestor "$case" >"$tmp/oracle"
+  cmp "$tmp/oracle" "$tmp/ancestor-$case"
+done
 ancestor=$(capture base ancestor)
+remote base 'sudo python3 /opt/cases.py populate target /srv/work'
 for name in left right; do
   fork_from "$name" "$ancestor"
-  remote "$name" "sudo sh -c 'echo $name > /srv/work/$name'"
+  remote "$name" "sudo python3 /opt/cases.py populate $name /srv/work"
   start "$name" "$name"
 done
 for name in original left right; do record_process "$name"; done
@@ -133,10 +187,10 @@ stage=distinct-proofs
 [[ ${proof[left]} != "${proof[right]}" && ${proof[left]} != "${proof[original]}" && ${proof[right]} != "${proof[original]}" ]]
 stage=distinct-pids
 [[ ${pid[left]} != "${pid[right]}" && ${pid[left]} != "${pid[original]}" && ${pid[right]} != "${pid[original]}" ]]
+stage=plan
+prepare_plans
 stage=baseline
-for name in base left right; do
-  remote "$name" 'cd /srv/work && find . -mindepth 1 -printf "%y %m %P\n" | LC_ALL=C sort && sha256sum -- *' >"$tmp/expected-$name"
-done
+check_originals after-conflict
 check_originals before
 stage=target-point
 checkpoint_counter[original]=${last[base/original]}
@@ -149,7 +203,7 @@ done
 stage=failed-candidate
 fork_from failed-target "$target_point"
 stage=candidate-baseline
-check_files failed-target base
+apply_files failed-target
 stage=stage-left
 stage_donor failed-target left
 stage=restore-left
@@ -177,7 +231,7 @@ discard_fork failed-target
 
 stage=fresh-retry
 fork_from retry-target "$target_point"
-check_files retry-target base
+apply_files retry-target
 remote retry-target 'test ! -e /run/merge-left.sock && test ! -e /run/merge-right.sock'
 for name in left right; do
   stage="retry-$name"
@@ -186,6 +240,7 @@ for name in left right; do
 done
 stage=verify-retry
 for name in original left right; do check_process retry-target "$name"; done
-remote retry-target 'cd /srv/work && test "$(ls -1 | xargs)" = "base left right" && test "$(cat base left right | xargs)" = "common left right"'
+check_candidate retry-target
 check_originals after-retry
+echo 'PASS: three-way merge and conflict refusal matched independent file oracles' >&3
 echo 'PASS: all three originals survived a failed merge and a fresh retry' >&3
