@@ -34,7 +34,10 @@ cleanup() {
   for name in join-ancestor join-candidate; do
     if [[ $name == join-candidate && $keep == 1 ]]; then continue; fi
     if [[ -n ${machine[$name]:-} ]]; then
-      discard_fork "$name" >&2 || echo "Cleanup required for $name" >&2
+      if ! discard_fork "$name" >&2; then
+        echo "Cleanup required for $name" >&2
+        result=1
+      fi
     fi
   done
   [[ ! -d $tmp ]] || python3 -c 'import os,shutil,sys; p=sys.argv[1]; assert os.path.basename(p).startswith("tmp."); shutil.rmtree(p)' "$tmp"

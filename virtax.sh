@@ -42,6 +42,7 @@ discard_fork() {
   [[ $name == failed-target || $name == join-ancestor || $name == join-candidate ]]
   vx machine stop "${machine[$name]}" --wait
   vx machine remove "${machine[$name]}" --disks all
+  echo "Discarded $name" >&3
   unset "machine[$name]" "endpoint[$name]"
 }
 

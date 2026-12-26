@@ -103,12 +103,14 @@ for case in clean blocked; do
   cmp "$tmp/oracle" "$tmp/ancestor-$case"
 done
 ancestor=$(capture base ancestor)
+echo "Ancestor point: $ancestor" >&3
 remote base "sudo env TRIAL=$TRIAL python3 /opt/cases.py populate target /srv/work"
 for name in left right; do
   fork_from "$name" "$ancestor"
   remote "$name" "sudo env TRIAL=$TRIAL python3 /opt/cases.py populate $name /srv/work"
   start "$name" "$name"
 done
+echo "Live machines: target ${machine[base]} left ${machine[left]} right ${machine[right]}" >&3
 for name in original left right; do record_process "$name"; done
 stage=distinct-proofs
 [[ ${proof[left]} != "${proof[right]}" && ${proof[left]} != "${proof[original]}" && ${proof[right]} != "${proof[original]}" ]]
@@ -127,11 +129,13 @@ if [[ ${CLI_ONLY:-0} == 1 ]]; then
   [[ $rc == 2 ]]
   grep '^CONFLICT ' "$tmp/cli-error" >"$tmp/cli-conflicts"
   cmp "$tmp/conflicts-blocked" "$tmp/cli-conflicts"
+  echo 'Conflict plan rejected with exit 2' >&3
   check_originals after-command-refusal
   stage=command-plan
   bash "$root/join.sh" plan "${args[@]}" /srv/work/clean >"$tmp/cli-plan"
   grep -Fxq 'change "config.ini"' "$tmp/cli-plan"
   grep -Fxq 'delete "obsolete.txt"' "$tmp/cli-plan"
+  echo 'Clean plan verified: change config.ini, delete obsolete.txt' >&3
   check_originals after-plan
   if [[ ${APP_MODE:-} == databases && ${DB_TRIAL:-0} -ge 2 ]]; then
     stage=database-fault
@@ -146,6 +150,7 @@ if [[ ${CLI_ONLY:-0} == 1 ]]; then
     if [[ $fault == restore ]]; then
       grep -Fxq 'Restored left on join-candidate' "$tmp/fault-log"
       grep -Fxq 'PostgreSQL restore rejected missing inventory after Redis restored' "$tmp/fault-log"
+      grep -Fxq 'Discarded join-candidate' "$tmp/fault-log"
       echo 'PASS: PostgreSQL restore failed after Redis restored, candidate discarded' >&3
     else
       grep -Fxq 'Redis write confirmed after dump and before archive transfer' "$tmp/fault-log"
@@ -171,6 +176,7 @@ if [[ ${CLI_ONLY:-0} == 1 ]]; then
   fi
   machine[command-target]=$(awk '/^Verified candidate / {print $3}' "$tmp/cli-result")
   [[ ${machine[command-target]} =~ ^mch_[a-zA-Z0-9]+$ ]]
+  echo "Verified candidate ${machine[command-target]}" >&3
   connect command-target
   check_candidate command-target
   for name in original left right; do check_process command-target "$name"; done
