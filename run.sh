@@ -44,6 +44,10 @@ chmod +x virtax-install
 ./virtax-install init --example single-node
 sed -i -E "s/ubuntu@192\.0\.2\.10/$USER@$address/; s/192\.0\.2\.10/$address/g; s/^outside = .*/outside = \"$card\"/; s/^version = .*/version = \"$VIRTAX_VERSION\"/; s/^size = .*/size = \"64GiB\"/" cluster.toml
 stage=install
+if sudo iptables -nL DOCKER-USER >/dev/null 2>&1; then
+  sudo iptables -I DOCKER-USER -s 10.64.0.0/10 -o "$card" -j ACCEPT
+  sudo iptables -I DOCKER-USER -d 10.64.0.0/10 -i "$card" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+fi
 ./virtax-install up cluster.toml
 export VIRTAX_API="$address"
 VIRTAX_API_KEY=$(cat .virtax-state/api-key)
@@ -107,8 +111,16 @@ remote() {
 stage=base-ssh
 connect base
 echo "Base guest SSH ready" >&3
+stage=cloud-init
+remote base 'sudo cloud-init status --wait'
+stage=guest-package
+if ! remote base 'sudo apt-get -o Acquire::Retries=2 update -qq && sudo apt-get -o Acquire::Retries=2 install -y -qq criu' >apt.log 2>&1; then
+  grep -Eio 'temporary failure resolving|could not resolve|unable to locate package|failed to fetch|not enough free space|no space left|unmet dependencies|could not connect|connection timed out|network is unreachable|connection refused|not signed|certificate verification failed|not found|no installation candidate|permission denied|could not get lock|forbidden|not valid yet|expired|timed out|not available' apt.log | sort -u >&3 || true
+  echo "Guest package installation failed" >&3
+  exit 1
+fi
 stage=criu-check
-remote base 'sudo cloud-init status --wait && sudo apt-get update -qq && sudo apt-get install -y -qq criu && sudo criu check'
+remote base 'sudo criu check'
 remote base 'sudo tee /opt/probe.py >/dev/null' <"$root/probe.py"
 remote base 'sudo mkdir /srv/work && sudo sh -c "echo common > /srv/work/base"'
 start() {
