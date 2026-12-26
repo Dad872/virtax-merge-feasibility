@@ -15,9 +15,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Check host and run isolated experiment
+        shell: bash
         run: |
           mkdir -p evidence
-          bash -o pipefail run.sh 2>&1 | tee evidence/run.log
+          bash run.sh 2>&1 | tee evidence/run.log
+          grep -Fxq 'PASS: one two-donor Virtax process transfer with disjoint files' evidence/run.log
       - name: Preserve results even on failure
         if: always()
         uses: actions/upload-artifact@v4
