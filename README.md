@@ -4,9 +4,9 @@ The experiment starts a Debian EFI guest on Virtax 0.1.21 and forks it twice. Th
 
 ## Run
 
-Use **Virtax three-way merge and recovery** in GitHub Actions. The workflow uses a standard Ubuntu 26.04 x86-64 runner with KVM, kernel 6.17 or later and at least 80 GiB free. It changes the fresh runner's network and storage configuration. Use only disposable infrastructure.
+Use **Virtax ten-trial isolation suite** in GitHub Actions. The workflow uses a standard Ubuntu 26.04 x86-64 runner with KVM, kernel 6.17 or later and at least 80 GiB free. It changes the fresh runner's network and storage configuration. Use only disposable infrastructure.
 
-The runner generates temporary credentials and retains the checkpoints and file snapshots privately. The downloadable artifact contains the public test log. Both PASS lines and a successful job are required.
+The runner generates temporary credentials and retains the checkpoints and file snapshots privately. The downloadable artifact contains the public test log. The two merge and recovery PASS lines, a lost-edit PASS line, and a successful job are required in every trial.
 
 ## File merge
 
@@ -23,6 +23,29 @@ Run the unit tests with python3 -m unittest -v test_filemerge. The live experime
 3. Verify all original PIDs, memory responses, counters, file bytes and permissions. Check for foreign sockets.
 4. Discard the failed target and retry from a new fork. Check all three processes, both project trees and all originals again.
 
-This tests one controlled restore failure using local Unix sockets. Controller crashes and live external connections require separate experiments.
+This tests controlled failures using local Unix sockets. Controller crashes and live external connections require separate experiments.
 ## Verified run
 The [December 26 run](https://github.com/Dad872/virtax-merge-feasibility/actions/runs/51935741804) passed seven unit tests and the live Virtax experiment at commit 2951206. All expected file entries and permissions matched. The conflict preview kept the cache size of 128 while reporting incompatible logging levels. All originals passed the checks after conflict refusal, after the injected restore failure and after the successful retry.
+
+## Ten fresh trials
+
+Each job provisions a fresh cluster, starts three original machines and uses two disposable targets. The independently specified files in trials.py cover adjacent edits, insertions, deletions, duplicate changes, UTF-8, CRLF, nested paths, binary content, empty files and multiple hunks. The original checks run after conflict refusal, after the injected failure, after a deliberate lost edit, and after retry.
+
+The negative control omits one compatible change from the failed candidate and requires the same exact file comparison as the positive test to reject it. The harness then checks that the omitted change is the only difference from the expected tree. It discards that candidate and restores the unmodified archives on a fresh target.
+
+### Verified results
+
+[Run 51936480012](https://github.com/Dad872/virtax-merge-feasibility/actions/runs/51936480012) on commit e43e3f7 passed all ten jobs. Each job used a fresh Ubuntu 26.04 runner, KVM, Virtax 0.1.21 and a Debian EFI guest. Each matched both independent file oracles, reported three conflicts, detected one intentionally lost compatible edit, and completed a clean retry. The three originals passed at four stages per trial (120 post-event checks).
+
+| Trial | Edit history | Injected failure | Result |
+|---|---|---|---|
+| [1](https://github.com/Dad872/virtax-merge-feasibility/actions/runs/51936480012/job/160577087920) | three-lines | second CRIU restore rejected missing inventory | Pass |
+| [2](https://github.com/Dad872/virtax-merge-feasibility/actions/runs/51936480012/job/160577087927) | prepend-and-append | second CRIU restore rejected missing core | Pass |
+| [3](https://github.com/Dad872/virtax-merge-feasibility/actions/runs/51936480012/job/160577087937) | delete-and-edit | stale file plan rejected | Pass |
+| [4](https://github.com/Dad872/virtax-merge-feasibility/actions/runs/51936480012/job/160577088058) | identical-insert | second CRIU restore rejected missing inventory | Pass |
+| [5](https://github.com/Dad872/virtax-merge-feasibility/actions/runs/51936480012/job/160577087871) | utf8-no-final-newline | second CRIU restore rejected missing core | Pass |
+| [6](https://github.com/Dad872/virtax-merge-feasibility/actions/runs/51936480012/job/160577087828) | crlf | stale file plan rejected | Pass |
+| [7](https://github.com/Dad872/virtax-merge-feasibility/actions/runs/51936480012/job/160577087903) | nested-path | second CRIU restore rejected missing inventory | Pass |
+| [8](https://github.com/Dad872/virtax-merge-feasibility/actions/runs/51936480012/job/160577087854) | binary-change | second CRIU restore rejected missing core | Pass |
+| [9](https://github.com/Dad872/virtax-merge-feasibility/actions/runs/51936480012/job/160577087993) | empty-file | stale file plan rejected | Pass |
+| [10](https://github.com/Dad872/virtax-merge-feasibility/actions/runs/51936480012/job/160577087900) | multi-hunk | second CRIU restore rejected missing inventory | Pass |
