@@ -55,7 +55,7 @@ vx cluster version >&3
 stage=disks
 vx cluster pool
 net=$(vx network create --name lab --json | jq -er .id)
-range=$(vx range list --json | jq -er '[.ranges[] | select(.use=="ports")][0].name')
+
 mkdir seed
 printf 'instance-id: merge-lab\nlocal-hostname: merge-lab\n' >meta-data
 printf '#cloud-config\nssh_authorized_keys:\n  - %s\n' "$(cat ~/.ssh/id_ed25519.pub)" >user-data
@@ -67,7 +67,7 @@ seed=$(vx disk create 64M --name seed --json | jq -er .id)
 helper=$(vx disk from-image docker.io/library/busybox:1.37 --name helper --json | jq -er .id)
 vx disk wait "$seed"
 vx disk wait "$helper"
-builder=$(vx machine create "$helper" --name prepare --memory 512M --block "seed=$seed" --wait --json -- sleep 900 | jq -er .id)
+builder=$(vx machine create "$helper" --name prepare --memory 512M --net "eth0=$net" --block "seed=$seed" --wait --json -- sleep 900 | jq -er .id)
 stage=seed-write
 vx machine exec "$builder" --input -- sh -ec '
     test -b /dev/vdb
@@ -75,34 +75,33 @@ vx machine exec "$builder" --input -- sh -ec '
     dd of=/dev/vdb bs=2048
     sync
 ' <seed/seed.iso
-vx machine stop "$builder" --wait
-vx machine remove "$builder"
+
+
 stage=boot-image
 vx disk wait "$boot"
 vx disk grow "$boot" 8G
-declare -A machine endpoint port
+declare -A machine endpoint
 stage=boot
 machine[base]=$(vx machine create "$boot" --kind efi --name base --cpus 1 --memory 2G --block "seed=$seed" --net "eth0=$net" --wait --json | jq -er .id)
 connect() {
-  local name=$1 id info
-  id=$(vx port allocate "$range" tcp --to "${machine[$name]}:eth0:22" --from "$address/32" --name "$name-ssh" --json | jq -er .id)
-  info=$(vx port get "$id" --json)
-  endpoint[$name]=$(jq -er .address <<<"$info")
-  port[$name]=$(jq -er .port <<<"$info")
+  local name=$1
+  endpoint[$name]=$(vx machine get "${machine[$name]}" --json | jq -er '[.. | objects | select(.name? == "eth0") | .address? | strings | select(test("^[0-9.]+$"))][0]')
+  echo "Obtained guest address for $name" >&3
   for i in {1..60}; do
-    if remote "$name" true 2>/dev/null; then return; fi
+    if remote "$name" true 2>ssh-error; then return; fi
     sleep 2
   done
-  echo "SSH unavailable on $name"
+  grep -Eio "refused|timed out|permission denied|unreachable|closed|reset|not found|failed|unsupported|invalid|unknown|denied|no route|not connected|no such|not available|not running|unable|not ready|broken pipe|bad|not a|proxy|connection|host key|timeout|not permitted|not allowed|not supported|can.t|could not|command|exit status|authentication|no matching" ssh-error | sort -u >&3 || true
   return 1
 }
 remote() {
   local name=$1
   shift
-  ssh -o BatchMode=yes -o ConnectTimeout=4 -o StrictHostKeyChecking=accept-new -p "${port[$name]}" "debian@${endpoint[$name]}" "$@"
+  ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new -o "ProxyCommand=vx machine exec $builder --input -- nc %h %p" "debian@${endpoint[$name]}" "$@"
 }
 stage=base-ssh
 connect base
+echo "Base guest SSH ready" >&3
 stage=criu-check
 remote base 'sudo cloud-init status --wait && sudo apt-get update -qq && sudo apt-get install -y -qq criu && sudo criu check'
 remote base 'sudo tee /opt/probe.py >/dev/null' <"$root/probe.py"
@@ -114,6 +113,7 @@ start() {
   remote "$1" "sudo sh -c 'echo $offset > /proc/sys/kernel/ns_last_pid && setsid python3 /opt/probe.py $2 serve </dev/null >/dev/null 2>&1 &'"
   sleep 1
 }
+echo "CRIU check passed" >&3
 stage=ancestor
 start base original
 sleep 2
@@ -133,6 +133,7 @@ for name in left right; do
   remote "$name" "sudo sh -c 'echo $name > /srv/work/$name'"
   start "$name" "$name"
 done
+echo "Two forks reached by SSH" >&3
 stage=prechecks
 challenge=$(openssl rand -hex 32)
 declare -A proof count pid
