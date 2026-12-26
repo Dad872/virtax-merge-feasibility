@@ -1,6 +1,44 @@
-# Virtax live project merge
+# Virtax Live Merge
 
-The experiment starts a Debian EFI guest on Virtax 0.1.21 and forks it twice. The target and both donors edit a shared project. Each donor starts a Python process. A disposable target fork receives the merged files and the two restored processes.
+**Two branches start different services. One new machine gets both services, their live state and the compatible project edits.** The source machines stay available for verification and retry.
+
+[Watch the live demonstration](https://raw.githubusercontent.com/Dad872/virtax-merge-feasibility/main/evidence/demo.mp4) · [Inspect the recording run](https://github.com/Dad872/virtax-merge-feasibility/actions/runs/52018325341) · [Reproduce the database trials](.github/workflows/databases.yml)
+
+A developer starts Redis on one fork and another opens a PostgreSQL transaction on a second. Copying their project files would lose the Redis data and the uncommitted transaction. The merged machine can commit that transaction while a separate reader on the PostgreSQL donor still sees zero rows.
+
+## What we built during the hackathon
+
+The new work in this repository includes the [merge controller](join.sh), [file planner](filemerge.py), [Virtax orchestration](virtax.sh), [database workloads](apps.py), and automated [failure and recovery checks](merge.sh). The earlier QEMU experiment informed the design. Virtax provides the live machine points and independent disk copies. CRIU checkpoints the managed Linux process trees and restores them in the candidate.
+
+The controller uses the common point to establish the original file contents. It rejects conflicts before applying changes. It then forks the target's current point, stages the merged project and restores both donor workloads. Only a verified candidate is returned. A failed restore leaves the originals available for a fresh attempt.
+
+The [recording workflow](.github/workflows/demo.yml) runs trial 2 on a fresh cluster. The [recorder](demo.py) turns the live test output into a sequence of screens. It starts after the guest passes the CRIU check. The linked Actions run contains the underlying checks. The 97-second recording shows PostgreSQL backend 200010 and transaction 725 before and after restore.
+
+```mermaid
+flowchart LR
+    P[Common Virtax point] --> T[Target]
+    P --> L[Redis donor]
+    P --> R[PostgreSQL donor]
+    T --> C[Disposable target fork]
+    L -->|CRIU checkpoint| C
+    R -->|CRIU checkpoint and data directory| C
+    P --> F[Three-way file plan]
+    T --> F
+    L --> F
+    R --> F
+    F -->|Compatible changes| C
+    C --> V{Verify}
+    V -->|Pass| M[Return candidate ID]
+    V -->|Failure| D[Discard candidate]
+```
+
+## Reproduce the demonstration
+
+1. On a public GitHub repository with Actions enabled, open **Actions**, choose **Three database trials on Virtax**, then select **Run workflow**. The workflow starts three fresh single-node clusters using standard GitHub-hosted Ubuntu 26.04 runners. Each needs KVM, kernel 6.17 or later and 80 GiB free on the runner. It installs Virtax 0.1.21, boots a Debian EFI guest and configures the private network. No Boxd account or personal access token is required.
+2. Follow the job logs. Trial 2 restores Redis and deliberately withholds the PostgreSQL checkpoint inventory. The failed candidate is discarded. The retry must preserve the process identities and memory proofs, match the expected project tree and commit the pending rows.
+3. Check the final donor read. The candidate's separate PostgreSQL reader sees 11 committed rows. The donor's separate reader sees zero. The retained donor session still sees all 11.
+
+For file-only tests, run `python3 -m unittest -v test_filemerge` on Linux. To repeat the ten isolation trials, run **Virtax ten-trial isolation suite**. The separate **Virtax merge command** workflow exercises the managed Python probes.
 
 ## Merge existing branches
 
@@ -9,9 +47,9 @@ Use a trusted, isolated Virtax 0.1.21 cluster from a Linux control host with Bas
     bash join.sh plan "$POINT" "$TARGET" "$LEFT" "$RIGHT" "$NETWORK" "$RELAY" /srv/work/clean
     bash join.sh merge "$POINT" "$TARGET" "$LEFT" "$RIGHT" "$NETWORK" "$RELAY" /srv/work/clean
 
-Plan reads a temporary fork of the common point, reports changes and exits 2 on conflicts. Merge repeats the checks, captures the target and restores the two managed donor probes into a new candidate. The target must have the original probe and each donor its own left or right probe. The command prints the verified candidate ID. The original machines stay running. The operator owns the returned candidate and any retained target point.
+Plan reads a temporary fork of the common point, reports changes and exits 2 on conflicts. Merge repeats the checks, captures the target and restores the two managed donor probes into a new candidate. The default profile expects the original probe on the target and one named probe on each donor. The database profile replaces the two donor probes with managed services. The command prints the verified candidate ID. The original machines stay running. The operator owns the returned candidate and any retained target point.
 
-The command accepts the managed processes used in this experiment. It does not discover arbitrary programs, migrate external connections or verify that the supplied ancestor is the correct one. Keep the controller and archives private. The separate Virtax merge command workflow exercises the CLI on fresh machines.
+The command supports the managed workloads described here. The operator supplies the correct ancestor. Arbitrary processes, external connections and concurrent writes are outside the supported scope. Keep the controller and archives private. The separate Virtax merge command workflow exercises the CLI on fresh machines.
 
 [Command verification on real Virtax](https://github.com/Dad872/virtax-merge-feasibility/actions/runs/51938583917) at commit 56a1cc9 covered conflict rejection, a clean plan, a successful join and independent checks of all originals and the candidate.
 
@@ -37,11 +75,11 @@ The profile requires the database setup in run.sh and apps.py on the guests. The
 
 The test harness uses DB_FAULT only to inject failures. In all three jobs the PostgreSQL backend and transaction IDs survived the merge. A separate candidate connection saw all rows after commit and a separate donor connection still saw zero. All three original machines passed their checks. The write test demonstrates detection of one persistent key change in the checked window. It cannot guarantee detection of transient or later writes.
 
-## Run
+## Run the file and isolation trials
 
 Use **Virtax ten-trial isolation suite** in GitHub Actions. The workflow uses a standard Ubuntu 26.04 x86-64 runner with KVM, kernel 6.17 or later and at least 80 GiB free. It changes the fresh runner's network and storage configuration. Use only disposable infrastructure.
 
-The runner generates temporary credentials and retains the checkpoints and file snapshots privately. The downloadable artifact contains the public test log. The two merge and recovery PASS lines, a lost-edit PASS line, and a successful job are required in every trial.
+The runner generates temporary credentials and keeps checkpoints and file snapshots private during the job. The downloadable artifact contains the public test log. The two merge and recovery PASS lines, a lost-edit PASS line, and a successful job are required in every trial.
 
 ## File merge
 
@@ -59,7 +97,8 @@ Run the unit tests with python3 -m unittest -v test_filemerge. The live experime
 4. Discard the failed target and retry from a new fork. Check all three processes, both project trees and all originals again.
 
 This tests controlled failures using local Unix sockets. Controller crashes and live external connections require separate experiments.
-## Verified run
+
+### Earlier file verification
 The [December 26 run](https://github.com/Dad872/virtax-merge-feasibility/actions/runs/51935741804) passed seven unit tests and the live Virtax experiment at commit 2951206. All expected file entries and permissions matched. The conflict preview kept the cache size of 128 while reporting incompatible logging levels. All originals passed the checks after conflict refusal, after the injected restore failure and after the successful retry.
 
 ## Ten fresh trials
