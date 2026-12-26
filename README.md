@@ -17,13 +17,25 @@ The command accepts the managed processes used in this experiment. It does not d
 
 ## Redis and PostgreSQL
 
-The **Redis and PostgreSQL on Virtax** workflow provisions the Debian EFI guests and exercises the database profile. The target runs the original probe. The left donor runs Redis with persistence and TCP disabled. The right donor runs PostgreSQL 15 with an open local client transaction inside its own IPC namespace. Both servers start after the fork. This is for trusted, controlled lab workloads.
+The **Three database trials on Virtax** workflow provisions the Debian EFI guests and exercises the database profile. The target runs the original probe. The left donor runs Redis with persistence and TCP disabled. The right donor runs PostgreSQL 15 with an open local client transaction inside its own IPC namespace. Both servers start after the fork. This is for trusted, controlled lab workloads.
 
     APP_MODE=databases bash join.sh merge "$POINT" "$TARGET" "$LEFT" "$RIGHT" "$NETWORK" "$RELAY" /srv/work/clean
 
 The profile requires the database setup in run.sh and apps.py on the guests. The controller captures Redis and the PostgreSQL process tree with CRIU in leave-running mode. It transfers the PostgreSQL data directory with the checkpoint and restores it only on the disposable candidate. The fixture holds the database quiet during export. Do not use it with concurrent writes, production data or external clients. This is a transfer of separate services. It does not reconcile divergent writes to one database.
 
 [Verified run](https://github.com/Dad872/virtax-merge-feasibility/actions/runs/51940687859) at commit 90f9ad7 checked Redis PID, run ID, a memory-only value, ordered list and advancing counter. PostgreSQL answered from backend 200011 with transaction 725 before and after the merge. Its open session saw seven rows while another session saw zero. After committing on the candidate, a separate candidate connection saw seven rows. The donor transaction remained open with zero rows visible to an independent reader. The original machines passed their file and process checks. The run used one free standard GitHub runner.
+
+### Three fresh database trials
+
+[Run 51965089871](https://github.com/Dad872/virtax-merge-feasibility/actions/runs/51965089871) at commit 6f259ac ran three independent Virtax clusters on standard GitHub-hosted runners. Set DB_TRIAL to 1, 2 or 3 consistently during fixture setup and merge. Each trial uses a different Redis key and transaction size. Redis verification reads the server command count without incrementing application counters. It checks the run ID, known values, ordered list and key set for the controlled workload.
+
+| Trial | PostgreSQL rows | Failure and result |
+|---|---:|---|
+| [1](https://github.com/Dad872/virtax-merge-feasibility/actions/runs/51965089871/job/160666884026) | 5 | Clean transfer and isolated commit |
+| [2](https://github.com/Dad872/virtax-merge-feasibility/actions/runs/51965089871/job/160666883973) | 11 | Missing PostgreSQL checkpoint inventory after Redis restoration. Failed candidate discarded, fresh retry passed. |
+| [3](https://github.com/Dad872/virtax-merge-feasibility/actions/runs/51965089871/job/160666883621) | 13 | New Redis key written after the dump and before archive transfer. Changed donor state rejected before candidate creation. Fresh retry included the new key. |
+
+The test harness uses DB_FAULT only to inject failures. In all three jobs the PostgreSQL backend and transaction IDs survived the merge. A separate candidate connection saw all rows after commit and a separate donor connection still saw zero. All three original machines passed their checks. The write test demonstrates detection of one persistent key change in the checked window. It cannot guarantee detection of transient or later writes.
 
 ## Run
 
