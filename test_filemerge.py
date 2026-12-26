@@ -1,9 +1,11 @@
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import cases
 import filemerge
+from trials import TRIALS, omit_edit
 
 
 def entry(data, mode=0o644):
@@ -11,6 +13,17 @@ def entry(data, mode=0o644):
 
 
 class MergeTests(unittest.TestCase):
+    def test_all_trial_oracles_and_mutations(self):
+        for number, trial in enumerate(TRIALS, 1):
+            with self.subTest(trial=trial.name), patch.dict("os.environ", TRIAL=str(number)):
+                for case in ("clean", "blocked"):
+                    trees = [cases.expected_tree(role, case) for role in ("ancestor", "target", "left", "right")]
+                    report = filemerge.plan(*trees)
+                    cases.verify(report, case)
+                    report["tree"][trial.path]["data"] = trial.lost.hex()
+                    with self.assertRaisesRegex(ValueError, "differ from oracle"):
+                        cases.verify(report, case)
+
     def test_fixtures_and_conflict_refusal(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

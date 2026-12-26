@@ -6,10 +6,13 @@ exec >"$RUNNER_TEMP/private-run.log" 2>&1
 stage=host
 trap 'rc=$?; echo "Failed at $stage, line $LINENO" >&3; exit "$rc"' ERR
 export VIRTAX_VERSION=0.1.21
+export TRIAL
+[[ $TRIAL =~ ^([1-9]|10)$ ]]
 root=$PWD
 tmp=$(mktemp -d)
 cd "$tmp"
 echo "Source $GITHUB_SHA" >&3
+python3 "$root/trials.py" describe "$TRIAL" >&3
 uname -rm >&3
 free -h >&3
 df -h / >&3
@@ -141,10 +144,10 @@ NET
 sleep 3
 connect base
 remote base 'sudo tee /opt/probe.py >/dev/null' <"$root/probe.py"
-for script in filemerge.py cases.py; do
+for script in filemerge.py cases.py trials.py; do
   remote base "sudo tee /opt/$script >/dev/null" <"$root/$script"
 done
-remote base 'sudo mkdir /srv/work && sudo python3 /opt/cases.py populate ancestor /srv/work'
+remote base "sudo mkdir /srv/work && sudo env TRIAL=$TRIAL python3 /opt/cases.py populate ancestor /srv/work"
 start() {
   local offset=100000
   if [[ $2 == right ]]; then offset=200000; fi

@@ -1,9 +1,9 @@
-name: Virtax three-way merge and recovery
+name: Virtax ten-trial isolation suite
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [.github/workflows/virtax.yml, merge.sh, probe.py, run.sh, filemerge.py, cases.py, test_filemerge.py]
+    paths: [.github/workflows/virtax.yml]
 concurrency:
   group: disposable-target
   cancel-in-progress: true
@@ -11,6 +11,14 @@ permissions:
   contents: read
 jobs:
   merge:
+    name: Trial ${{ matrix.trial }}
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        trial: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    env:
+      TRIAL: ${{ matrix.trial }}
     runs-on: ubuntu-26.04
     timeout-minutes: 18
     steps:
@@ -18,7 +26,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Check file merge and negative cases
-        run: python3 -m unittest -v test_filemerge
+        run: env -u TRIAL python3 -m unittest -v test_filemerge
       - name: Check host and run isolated experiment
         shell: bash
         run: |
@@ -26,10 +34,11 @@ jobs:
           bash run.sh 2>&1 | tee evidence/run.log
           grep -Fxq 'PASS: three-way merge and conflict refusal matched independent file oracles' evidence/run.log
           grep -Fxq 'PASS: all three originals survived a failed merge and a fresh retry' evidence/run.log
+          grep -Fxq "PASS: trial $TRIAL caught the lost edit" evidence/run.log
       - name: Preserve results even on failure
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: virtax-feasibility
+          name: virtax-trial-${{ matrix.trial }}
           path: evidence/
           retention-days: 7

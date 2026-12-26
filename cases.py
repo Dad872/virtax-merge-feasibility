@@ -1,7 +1,10 @@
 """Fixed inputs and independent expected outputs for the Virtax experiment."""
 import json
+import os
 from pathlib import Path
 import sys
+
+from trials import get_trial
 
 
 def files(role, case):
@@ -60,6 +63,11 @@ def files(role, case):
             base["config.ini"] = base["config.ini"].replace(b"level=debug", b"level=info")
             base["logo.bin"] = b"\0BASE"
             base["obsolete.txt"] = b"remove this\n"
+    number = os.environ.get("TRIAL")
+    if number:
+        trial = get_trial(int(number))
+        edit = getattr(trial, role)
+        base[trial.path] = trial.ancestor if edit is None else edit
     return {k: v for k, v in base.items() if v is not None}
 
 
